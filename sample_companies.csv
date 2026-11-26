@@ -1,0 +1,7 @@
+company_name,sector,company_type,website,email_address,target_service,data_source,iys_status,kvkk_legal_basis
+Medipol Mega Hastane,SAGLIK_OTEL,Özel Hastane,https://www.medipol.com.tr,satinalma@medipol-ornek.com.tr,Merkezi İçme Suyu ve Sebil Sistemleri,İYS Ticari Kayıt,REGISTERED,Açık Rıza / Ticari İletişim İzni
+Grand Boğaziçi Otel,SAGLIK_OTEL,5 Yıldızlı Otel,https://www.grandbogazici.com.tr,info@grandbogazici-ornek.com.tr,Merkezi İçme Suyu ve Sebil Sistemleri,B2B Tacir Muafiyeti,EXEMPT,TTK Tacirler Arası İletişim
+Anadolu Gıda A.Ş.,GIDA_TEKSTIL,Üretim Tesisi,https://www.anadolugida.com.tr,bilgi@anadolugida-ornek.com.tr,Su Yumuşatma ve Proses Suyu Sistemleri,Web Araştırması,PENDING,
+Marmara Sağlık Grubu,SAGLIK_OTEL,Poliklinik,https://www.marmarasaglik.com.tr,ahmet.yilmaz@marmarasaglik-ornek.com.tr,Merkezi İçme Suyu ve Sebil Sistemleri,Fuar Kartvizit,REGISTERED,KVKK Md. 5/2-f Meşru Menfaat ve Açık Rıza
+Ege Tekstil Sanayi,GIDA_TEKSTIL,Fabrika,https://www.egetekstil.com.tr,ayse.demir@egetekstil-ornek.com.tr,Su Yumuşatma ve Proses Suyu Sistemleri,LinkedIn,REGISTERED,
+Medipol Mega Hastane Şube,SAGLIK_OTEL,Özel Hastane,https://www.medipol.com.tr,satinalma@medipol-ornek.com.tr,Merkezi İçme Suyu ve Sebil Sistemleri,İYS Ticari Kayıt,REGISTERED,Açık Rıza / Ticari İletişim İzni
