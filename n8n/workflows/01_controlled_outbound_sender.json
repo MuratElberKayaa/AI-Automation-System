@@ -1,279 +1,48 @@
 {
-  "name": "01 - Kontrollü Giden E-posta Gönderici (Boğaziçi Su Arıtım)",
+  "name": "01 - [DEVRE DIŞI / KULLANMAYIN] Eski Doğrudan SMTP Gönderici (Boğaziçi Su Arıtım)",
   "nodes": [
     {
       "parameters": {
-        "rule": {
-          "interval": [
-            {
-              "field": "minutes",
-              "minutesInterval": 5
-            }
-          ]
-        }
+        "content": "## DEVRE DIŞI BIRAKILMIŞ İŞ AKIŞI (FAZ 5.10)\n- Bu iş akışı güvenlik ve `Message-ID` thread tutarlılığı nedeniyle **kalıcı olarak devre dışı** bırakılmıştır.\n- Zamanlayıcı (`scheduleTrigger`) ve SMTP gönderim (`emailSend`) düğümleri kasıtlı olarak kaldırılmıştır; yanlışlıkla içeri aktarılsa dahi e-posta **GÖNDEREMEZ**.\n- **Tek yetkili gönderim yolu:** `01b_backend_dispatch_sender.json`.\n- Eski tanım yalnızca salt-okunur arşiv olarak `n8n/workflows/archive/01_controlled_outbound_sender.DEPRECATED.json` altında saklanır.",
+        "height": 220,
+        "width": 660
       },
-      "id": "a1b2c3d4-0001-4000-8000-000000000001",
-      "name": "Her 5 Dakikada Tetikle",
-      "type": "n8n-nodes-base.scheduleTrigger",
-      "typeVersion": 1.2,
-      "position": [200, 300]
+      "id": "a1b2c3d4-0001-4000-8000-0000000000aa",
+      "name": "Devre Dışı Uyarısı",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        120
+      ]
     },
     {
       "parameters": {
-        "jsCode": "// Yalnızca Pazartesi–Cuma (1-5) ve 09:00–17:30 (Europe/Istanbul) arasında devam et\nconst now = new Date();\nconst istanbulStr = now.toLocaleString('en-US', { timeZone: 'Europe/Istanbul' });\nconst istanbulDate = new Date(istanbulStr);\n\nconst day = istanbulDate.getDay(); // 0 = Pazar, 1 = Pazartesi ... 6 = Cumartesi\nconst hours = istanbulDate.getHours();\nconst minutes = istanbulDate.getMinutes();\nconst totalMinutes = hours * 60 + minutes;\n\nconst isWeekday = day >= 1 && day <= 5;\nconst isWorkingHours = totalMinutes >= 9 * 60 && totalMinutes <= 17 * 60 + 30;\n\nif (!isWeekday || !isWorkingHours) {\n  return [];\n}\n\nreturn [\n  {\n    json: {\n      within_working_hours: true,\n      checked_at_istanbul: istanbulDate.toISOString()\n    }\n  }\n];"
+        "errorMessage": "DEVRE DIŞI: Bu iş akışı (01) kaldırılmıştır. Tek yetkili gönderim iş akışı 01b_backend_dispatch_sender.json dosyasıdır."
       },
-      "id": "a1b2c3d4-0001-4000-8000-000000000002",
-      "name": "Çalışma Saati Kontrolü",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [420, 300]
-    },
-    {
-      "parameters": {
-        "operation": "executeQuery",
-        "query": "SELECT COUNT(*)::int AS sent_today\nFROM outbound_emails\nWHERE status = 'SENT'\n  AND sent_at::date = CURRENT_DATE;",
-        "options": {}
-      },
-      "id": "a1b2c3d4-0001-4000-8000-000000000003",
-      "name": "Günlük Kota Kontrolü",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.5,
-      "position": [640, 300],
-      "credentials": {
-        "postgres": {
-          "id": "postgres-bogazici",
-          "name": "Bogazici PostgreSQL"
-        }
-      }
-    },
-    {
-      "parameters": {
-        "conditions": {
-          "options": {
-            "caseSensitive": true,
-            "leftValue": "",
-            "typeValidation": "strict",
-            "version": 2
-          },
-          "conditions": [
-            {
-              "id": "cond-daily-limit",
-              "leftValue": "={{ Number($json.sent_today) }}",
-              "rightValue": 40,
-              "operator": {
-                "type": "number",
-                "operation": "lt"
-              }
-            }
-          ],
-          "combinator": "and"
-        },
-        "options": {}
-      },
-      "id": "a1b2c3d4-0001-4000-8000-000000000004",
-      "name": "Kota Uygun mu?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2.2,
-      "position": [860, 300]
-    },
-    {
-      "parameters": {
-        "operation": "executeQuery",
-        "query": "SELECT\n  oe.id AS outbound_email_id,\n  oe.company_id,\n  oe.subject,\n  oe.body_rendered,\n  oe.message_id,\n  oe.scheduled_at,\n  c.company_name,\n  c.email_address\nFROM outbound_emails oe\nINNER JOIN companies c ON c.id = oe.company_id\nWHERE oe.status = 'QUEUED'\n  AND oe.scheduled_at <= NOW()\n  AND c.send_eligibility = TRUE\n  AND c.iys_status IN ('REGISTERED', 'EXEMPT')\nORDER BY oe.scheduled_at ASC\nLIMIT 1;",
-        "options": {}
-      },
-      "id": "a1b2c3d4-0001-4000-8000-000000000005",
-      "name": "Sıradaki E-postayı Çek",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.5,
-      "position": [1080, 240],
-      "credentials": {
-        "postgres": {
-          "id": "postgres-bogazici",
-          "name": "Bogazici PostgreSQL"
-        }
-      }
-    },
-    {
-      "parameters": {
-        "amount": "={{ Math.floor(Math.random() * 31) + 15 }}",
-        "unit": "seconds"
-      },
-      "id": "a1b2c3d4-0001-4000-8000-000000000006",
-      "name": "Rastgele Gecikme (15-45 sn)",
-      "type": "n8n-nodes-base.wait",
-      "typeVersion": 1.1,
-      "position": [1300, 240],
-      "webhookId": "wait-outbound-delay"
-    },
-    {
-      "parameters": {
-        "fromEmail": "Boğaziçi Su Arıtım Teknolojileri <info@bogazicisu.com>",
-        "toEmail": "={{ $('Sıradaki E-postayı Çek').item.json.email_address }}",
-        "subject": "={{ $('Sıradaki E-postayı Çek').item.json.subject }}",
-        "emailFormat": "text",
-        "text": "={{ $('Sıradaki E-postayı Çek').item.json.body_rendered }}",
-        "options": {
-          "replyTo": "info@bogazicisu.com",
-          "customHeaders": {
-            "headers": [
-              {
-                "name": "Message-ID",
-                "value": "={{ $('Sıradaki E-postayı Çek').item.json.message_id }}"
-              }
-            ]
-          }
-        }
-      },
-      "id": "a1b2c3d4-0001-4000-8000-000000000007",
-      "name": "SMTP E-posta Gönder",
-      "type": "n8n-nodes-base.emailSend",
-      "typeVersion": 2.1,
-      "position": [1520, 240],
-      "onError": "continueErrorOutput",
-      "credentials": {
-        "smtp": {
-          "id": "smtp-bogazici",
-          "name": "Bogazici SMTP"
-        }
-      }
-    },
-    {
-      "parameters": {
-        "operation": "executeQuery",
-        "query": "UPDATE outbound_emails\nSET status = 'SENT',\n    sent_at = NOW(),\n    error_log = NULL\nWHERE id = $1;",
-        "options": {
-          "queryReplacement": "={{ [$('Sıradaki E-postayı Çek').item.json.outbound_email_id] }}"
-        }
-      },
-      "id": "a1b2c3d4-0001-4000-8000-000000000008",
-      "name": "Durumu SENT Yap",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.5,
-      "position": [1760, 140],
-      "credentials": {
-        "postgres": {
-          "id": "postgres-bogazici",
-          "name": "Bogazici PostgreSQL"
-        }
-      }
-    },
-    {
-      "parameters": {
-        "operation": "executeQuery",
-        "query": "UPDATE outbound_emails\nSET status = 'FAILED',\n    error_log = $2\nWHERE id = $1;",
-        "options": {
-          "queryReplacement": "={{ [$('Sıradaki E-postayı Çek').item.json.outbound_email_id, ($json.error && $json.error.message) ? $json.error.message : ($json.message || 'Bilinmeyen SMTP gönderim hatası')] }}"
-        }
-      },
-      "id": "a1b2c3d4-0001-4000-8000-000000000009",
-      "name": "Durumu FAILED Yap",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.5,
-      "position": [1760, 360],
-      "credentials": {
-        "postgres": {
-          "id": "postgres-bogazici",
-          "name": "Bogazici PostgreSQL"
-        }
-      }
+      "id": "a1b2c3d4-0001-4000-8000-0000000000fe",
+      "name": "Gönderimi Engelle (DEPRECATED)",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        340,
+        380
+      ]
     }
   ],
-  "connections": {
-    "Her 5 Dakikada Tetikle": {
-      "main": [
-        [
-          {
-            "node": "Çalışma Saati Kontrolü",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Çalışma Saati Kontrolü": {
-      "main": [
-        [
-          {
-            "node": "Günlük Kota Kontrolü",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Günlük Kota Kontrolü": {
-      "main": [
-        [
-          {
-            "node": "Kota Uygun mu?",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Kota Uygun mu?": {
-      "main": [
-        [
-          {
-            "node": "Sıradaki E-postayı Çek",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        []
-      ]
-    },
-    "Sıradaki E-postayı Çek": {
-      "main": [
-        [
-          {
-            "node": "Rastgele Gecikme (15-45 sn)",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Rastgele Gecikme (15-45 sn)": {
-      "main": [
-        [
-          {
-            "node": "SMTP E-posta Gönder",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "SMTP E-posta Gönder": {
-      "main": [
-        [
-          {
-            "node": "Durumu SENT Yap",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Durumu FAILED Yap",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    }
-  },
+  "connections": {},
   "active": false,
   "settings": {
     "executionOrder": "v1",
     "timezone": "Europe/Istanbul"
   },
-  "versionId": "01-controlled-outbound-sender-v1",
+  "versionId": "01-deprecated-disabled-faz5-10",
   "meta": {
     "templateCredsSetupCompleted": false
   },
-  "tags": []
+  "tags": [
+    {
+      "name": "DEPRECATED"
+    }
+  ]
 }

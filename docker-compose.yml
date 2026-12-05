@@ -4,17 +4,19 @@ services:
     container_name: bogazici_postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-bogazici_admin}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_strong_password}
-      POSTGRES_DB: ${POSTGRES_DB:-bogazici_outreach}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER zorunludur (.env)}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD zorunludur (.env)}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB zorunludur (.env)}
       TZ: Europe/Istanbul
-    ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+    # Güvenlik: PostgreSQL dış ağa veya host portuna açılmaz; yalnızca bogazici_net içinden erişilir.
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+      - ./db/migrations/001_faz5_hardening.sql:/docker-entrypoint-initdb.d/02_faz5_hardening.sql:ro
+      - ./db/migrations/002_faz5_10_quota_and_window.sql:/docker-entrypoint-initdb.d/03_faz5_10_quota_and_window.sql:ro
+      - ./db/migrations/003_faz5_12_manual_reply_atomicity.sql:/docker-entrypoint-initdb.d/04_faz5_12_manual_reply_atomicity.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-bogazici_admin} -d ${POSTGRES_DB:-bogazici_outreach}"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -28,25 +30,31 @@ services:
     restart: unless-stopped
     environment:
       N8N_BASIC_AUTH_ACTIVE: ${N8N_BASIC_AUTH_ACTIVE:-true}
-      N8N_BASIC_AUTH_USER: ${N8N_BASIC_AUTH_USER:-admin}
-      N8N_BASIC_AUTH_PASSWORD: ${N8N_BASIC_AUTH_PASSWORD:-change_me_n8n_password}
+      N8N_BASIC_AUTH_USER: ${N8N_BASIC_AUTH_USER:?N8N_BASIC_AUTH_USER zorunludur (.env)}
+      N8N_BASIC_AUTH_PASSWORD: ${N8N_BASIC_AUTH_PASSWORD:?N8N_BASIC_AUTH_PASSWORD zorunludur (.env)}
       N8N_HOST: ${N8N_HOST:-localhost}
       N8N_PORT: ${N8N_PORT:-5678}
       N8N_PROTOCOL: ${N8N_PROTOCOL:-http}
-      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-change_me_32_char_encryption_key}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?N8N_ENCRYPTION_KEY zorunludur (.env)}
       GENERIC_TIMEZONE: ${GENERIC_TIMEZONE:-Europe/Istanbul}
       TZ: ${GENERIC_TIMEZONE:-Europe/Istanbul}
       DB_TYPE: postgresdb
       DB_POSTGRESDB_HOST: postgres
       DB_POSTGRESDB_PORT: 5432
-      DB_POSTGRESDB_DATABASE: ${POSTGRES_DB:-bogazici_outreach}
-      DB_POSTGRESDB_USER: ${POSTGRES_USER:-bogazici_admin}
-      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD:-change_me_strong_password}
+      DB_POSTGRESDB_DATABASE: ${POSTGRES_DB:?POSTGRES_DB zorunludur (.env)}
+      DB_POSTGRESDB_USER: ${POSTGRES_USER:?POSTGRES_USER zorunludur (.env)}
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD zorunludur (.env)}
     ports:
       - "127.0.0.1:5680:5678"
     volumes:
       - n8n_data:/home/node/.n8n
-      - ./n8n:/files
+      - ./n8n:/files:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q http://127.0.0.1:5678/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
     depends_on:
       postgres:
         condition: service_healthy
@@ -60,24 +68,49 @@ services:
     container_name: bogazici_backend
     restart: unless-stopped
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://bogazici_admin:change_me_strong_password@postgres:5432/bogazici_outreach}
+      APP_ENV: ${APP_ENV:-production}
+      ALLOW_TEST_ENDPOINTS: ${ALLOW_TEST_ENDPOINTS:-false}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL zorunludur (.env)}
       BACKEND_HOST: ${BACKEND_HOST:-0.0.0.0}
       BACKEND_PORT: ${BACKEND_PORT:-8000}
-      API_SECRET_KEY: ${API_SECRET_KEY:-change_me_api_secret_key}
+      API_SECRET_KEY: ${API_SECRET_KEY:?API_SECRET_KEY zorunludur (.env)}
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?INTERNAL_API_TOKEN zorunludur (.env)}
+      SESSION_EXPIRE_MINUTES: ${SESSION_EXPIRE_MINUTES:-480}
+      AUTH_ADMIN_USERNAME: ${AUTH_ADMIN_USERNAME:-admin}
+      AUTH_ADMIN_PASSWORD: ${AUTH_ADMIN_PASSWORD:?AUTH_ADMIN_PASSWORD zorunludur (.env)}
+      AUTH_SALES_USERNAME: ${AUTH_SALES_USERNAME:-satis}
+      AUTH_SALES_PASSWORD: ${AUTH_SALES_PASSWORD:?AUTH_SALES_PASSWORD zorunludur (.env)}
+      N8N_BASIC_AUTH_PASSWORD: ${N8N_BASIC_AUTH_PASSWORD:?N8N_BASIC_AUTH_PASSWORD zorunludur (.env)}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?N8N_ENCRYPTION_KEY zorunludur (.env)}
       SMTP_HOST: ${SMTP_HOST:-mail.bogazicisu.com}
       SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_SECURE: ${SMTP_SECURE:-true}
       SMTP_USER: ${SMTP_USER:-info@bogazicisu.com}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:-change_me_smtp_password}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:?SMTP_PASSWORD zorunludur (.env)}
       SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-info@bogazicisu.com}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Boğaziçi Su Arıtım Teknolojileri}
+      SMTP_ALLOW_PRODUCTION_SEND: ${SMTP_ALLOW_PRODUCTION_SEND:-false}
+      IMAP_HOST: ${IMAP_HOST:-mail.bogazicisu.com}
+      IMAP_PORT: ${IMAP_PORT:-993}
+      IMAP_USER: ${IMAP_USER:-info@bogazicisu.com}
+      IMAP_PASSWORD: ${IMAP_PASSWORD:?IMAP_PASSWORD zorunludur (.env)}
       DAILY_EMAIL_LIMIT: ${DAILY_EMAIL_LIMIT:-40}
       MIN_SEND_DELAY_SECONDS: ${MIN_SEND_DELAY_SECONDS:-240}
       MAX_SEND_DELAY_SECONDS: ${MAX_SEND_DELAY_SECONDS:-480}
+      MIGRATIONS_DIR: /app/db_migrations
       TZ: Europe/Istanbul
     ports:
-      - "${BACKEND_PORT:-8000}:8000"
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     volumes:
-      - ./backend:/app
       - ./frontend:/app/frontend:ro
+      - ./db/migrations:/app/db_migrations:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     depends_on:
       postgres:
         condition: service_healthy

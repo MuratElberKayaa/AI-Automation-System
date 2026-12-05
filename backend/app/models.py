@@ -1,6 +1,7 @@
 from datetime import datetime
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -28,6 +29,10 @@ class Company(Base):
             "NOT send_eligibility OR iys_status IN ('REGISTERED', 'EXEMPT')",
             name="chk_send_eligibility_iys",
         ),
+        CheckConstraint(
+            "kvkk_basis_type IS NULL OR kvkk_basis_type IN ('EXPLICIT_CONSENT', 'LEGITIMATE_INTEREST_DOCUMENTED', 'CONTRACT_PRELIMINARY', 'PUBLIC_CORPORATE_CONTACT', 'UNSPECIFIED')",
+            name="companies_kvkk_basis_type_check",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
@@ -45,10 +50,23 @@ class Company(Base):
         String(30), nullable=False, default="UNVERIFIED"
     )
     kvkk_legal_basis: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    kvkk_basis_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    etk_exemption_verified: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    is_test: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, index=True
+    )
     send_eligibility: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, index=True
     )
+    opted_out_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
@@ -57,6 +75,26 @@ class Company(Base):
     )
     inbound_replies: Mapped[list["InboundReply"]] = relationship(
         back_populates="company"
+    )
+
+
+class SuppressionEntry(Base):
+    """Merkezi ret / engelleme (suppression) listesi."""
+
+    __tablename__ = "suppression_list"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    email_address: Mapped[str] = mapped_column(
+        String(255), nullable=False, unique=True, index=True
+    )
+    company_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("companies.id", ondelete="SET NULL"), nullable=True
+    )
+    reason: Mapped[str] = mapped_column(String(100), nullable=False, default="OPT_OUT")
+    source: Mapped[str] = mapped_column(String(100), nullable=False, default="SYSTEM")
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
 
@@ -84,8 +122,12 @@ class OutboundEmail(Base):
     __tablename__ = "outbound_emails"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('PENDING', 'QUEUED', 'SENT', 'FAILED', 'CANCELLED')",
+            "status IN ('PENDING', 'QUEUED', 'PROCESSING', 'SENT', 'FAILED', 'UNCERTAIN', 'CANCELLED')",
             name="outbound_emails_status_check",
+        ),
+        CheckConstraint(
+            "delivery_mode IN ('REAL_SMTP', 'SIMULATED')",
+            name="outbound_emails_delivery_mode_check",
         ),
     )
 
@@ -105,12 +147,31 @@ class OutboundEmail(Base):
         String(30), nullable=False, default="PENDING", index=True
     )
     error_log: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
     scheduled_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
     sent_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    processing_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    processing_finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    worker_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    idempotency_key: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, unique=True
+    )
+    sender_account: Mapped[str] = mapped_column(
+        String(255), nullable=False, default="info@bogazicisu.com"
+    )
+    delivery_mode: Mapped[str] = mapped_column(
+        String(30), nullable=False, default="REAL_SMTP"
+    )
+    is_test: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     company: Mapped["Company"] = relationship(back_populates="outbound_emails")
     template: Mapped["CampaignTemplate | None"] = relationship(
@@ -149,6 +210,14 @@ class InboundReply(Base):
         String(255), nullable=True, index=True
     )
     references_header: Mapped[str | None] = mapped_column(Text, nullable=True)
+    external_message_id: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, unique=True
+    )
+    imap_uid: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    dedup_hash: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, unique=True
+    )
+    is_test: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     classification: Mapped[str | None] = mapped_column(
         String(50), nullable=True, default="UNCLASSIFIED"
     )
@@ -173,6 +242,16 @@ class ManualResponse(Base):
     """İnsan onaylı (Human-in-the-Loop) manuel satış yanıtları tablosu."""
 
     __tablename__ = "manual_responses"
+    __table_args__ = (
+        CheckConstraint(
+            "delivery_mode IN ('REAL_SMTP', 'SIMULATED')",
+            name="manual_responses_delivery_mode_check",
+        ),
+        CheckConstraint(
+            "status IN ('PROCESSING', 'SENT', 'FAILED', 'UNCERTAIN')",
+            name="manual_responses_status_check",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     inbound_reply_id: Mapped[int] = mapped_column(
@@ -184,10 +263,102 @@ class ManualResponse(Base):
     sent_message_id: Mapped[str | None] = mapped_column(
         String(255), nullable=True, unique=True
     )
+    sender_account: Mapped[str] = mapped_column(
+        String(255), nullable=False, default="info@bogazicisu.com"
+    )
+    delivery_mode: Mapped[str] = mapped_column(
+        String(30), nullable=False, default="REAL_SMTP"
+    )
+    status: Mapped[str] = mapped_column(
+        String(30), nullable=False, default="SENT", index=True
+    )
+    processing_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    processing_finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    error_log: Mapped[str | None] = mapped_column(Text, nullable=True)
     sent_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
     inbound_reply: Mapped["InboundReply"] = relationship(
         back_populates="manual_responses"
+    )
+
+
+class User(Base):
+    """Panel kullanıcıları ve rol tabanlı yetkilendirme tablosu."""
+
+    __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('ADMIN', 'SALES', 'VIEWER')",
+            name="users_role_check",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    username: Mapped[str] = mapped_column(
+        String(100), nullable=False, unique=True, index=True
+    )
+    full_name: Mapped[str] = mapped_column(String(150), nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[str] = mapped_column(String(30), nullable=False, default="SALES")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class AuditLog(Base):
+    """İşlem bazlı güvenlik ve mevzuat denetim kayıtları."""
+
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    actor_username: Mapped[str] = mapped_column(String(100), nullable=False)
+    actor_role: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    action: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    resource_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    resource_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    details: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), index=True
+    )
+
+
+class QueueRuntimeState(Base):
+    """Merkezi gönderim aralığı ve günlük kota kilit tablosu (tek satır id=1)."""
+
+    __tablename__ = "queue_runtime_state"
+    __table_args__ = (
+        CheckConstraint("id = 1", name="queue_runtime_state_singleton_check"),
+        CheckConstraint(
+            "daily_limit >= 1 AND daily_limit <= 40",
+            name="queue_runtime_state_daily_limit_check",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    sender_account: Mapped[str] = mapped_column(
+        String(255), nullable=False, default="info@bogazicisu.com"
+    )
+    last_dispatch_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    next_allowed_dispatch_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    daily_limit: Mapped[int] = mapped_column(Integer, nullable=False, default=40)
+    min_delay_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=240)
+    max_delay_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=480)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )

@@ -5,20 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Boğaziçi Su Arıtım | B2B Satış Operasyon Paneli</title>
   <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    tailwind.config = {
-      theme: {
-        extend: {
-          colors: {
-            navy: {
-              800: '#0f294a',
-              900: '#091b33',
-            },
-          },
-        },
-      },
-    };
-  </script>
+  <script src="/tailwind-config.js"></script>
 </head>
 <body class="bg-slate-100 text-slate-800 antialiased min-h-screen flex flex-col">
 
@@ -67,13 +54,18 @@
           Hızlı Kampanya Planla
         </button>
         <button id="btn-simulate-reply" type="button"
-          class="px-3 py-1.5 text-xs font-medium rounded-lg bg-teal-600 hover:bg-teal-500 text-white transition"
-          title="Test amaçlı örnek müşteri yanıtı oluştur">
+          class="hidden px-3 py-1.5 text-xs font-medium rounded-lg bg-teal-600 hover:bg-teal-500 text-white transition"
+          title="Test amaçlı örnek müşteri yanıtı oluştur (yalnızca test modu)">
           + Test Yanıtı
         </button>
         <button id="btn-refresh" type="button"
           class="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-700 hover:bg-navy-800 text-blue-100 transition">
           Yenile
+        </button>
+        <span id="current-user-badge" class="text-[11px] text-blue-200 px-1"></span>
+        <button id="btn-logout" type="button"
+          class="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-700 hover:bg-navy-800 text-blue-100 transition">
+          Çıkış
         </button>
       </div>
     </div>
@@ -145,6 +137,11 @@
           </div>
 
           <div class="flex flex-col items-end gap-1">
+            <button id="btn-suppress-company" type="button"
+              class="text-[11px] px-2 py-1 rounded border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 transition"
+              title="Firmayı tüm kampanyalar için merkezi ret listesine ekler">
+              Ret Listesine Ekle
+            </button>
             <label for="detail-status-select" class="text-[11px] font-medium text-slate-500 uppercase">Satış Durumu</label>
             <select id="detail-status-select"
               class="text-xs font-medium rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500">
@@ -263,6 +260,34 @@
         </div>
       </form>
     </div>
+  </div>
+
+  <!-- Giriş Ekranı (Kimlik Doğrulama) -->
+  <div id="login-overlay" class="fixed inset-0 z-50 bg-slate-900/80 flex items-center justify-center p-4">
+    <form id="login-form" class="bg-white rounded-xl shadow-xl max-w-sm w-full p-6 space-y-4" autocomplete="on">
+      <div class="flex items-center gap-3 border-b border-slate-100 pb-3">
+        <div class="w-10 h-10 rounded-lg bg-blue-600 text-white flex items-center justify-center font-bold text-lg">B</div>
+        <div>
+          <h3 class="text-sm font-bold text-navy-900">Satış Operasyon Paneli Girişi</h3>
+          <p class="text-[11px] text-slate-500">Boğaziçi Su Arıtım Teknolojileri</p>
+        </div>
+      </div>
+      <div>
+        <label for="login-username" class="block text-xs font-medium text-slate-700 mb-1">Kullanıcı Adı</label>
+        <input id="login-username" type="text" required autocomplete="username"
+          class="w-full text-xs rounded-lg border border-slate-300 px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500" />
+      </div>
+      <div>
+        <label for="login-password" class="block text-xs font-medium text-slate-700 mb-1">Parola</label>
+        <input id="login-password" type="password" required autocomplete="current-password"
+          class="w-full text-xs rounded-lg border border-slate-300 px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500" />
+      </div>
+      <div id="login-error" class="hidden text-xs p-2 rounded-lg bg-rose-50 text-rose-700 border border-rose-200"></div>
+      <button type="submit"
+        class="w-full px-4 py-2 text-xs font-semibold rounded-lg bg-navy-800 hover:bg-navy-900 text-white shadow transition">
+        Giriş Yap
+      </button>
+    </form>
   </div>
 
   <script src="/app.js"></script>

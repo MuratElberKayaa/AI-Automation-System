@@ -1,7 +1,67 @@
 const state = {
   replies: [],
   selectedReplyId: null,
+  user: null,
+  testEndpointsEnabled: false,
 };
+
+function getCookie(name) {
+  const match = document.cookie
+    .split(';')
+    .map((c) => c.trim())
+    .find((c) => c.startsWith(`${name}=`));
+  return match ? decodeURIComponent(match.substring(name.length + 1)) : '';
+}
+
+// Oturum çerezi (HttpOnly) tarayıcı tarafından otomatik gönderilir; durum değiştiren
+// isteklerde Double-Submit CSRF anahtarı X-CSRF-Token başlığına eklenir.
+async function apiFetch(url, options = {}) {
+  const method = (options.method || 'GET').toUpperCase();
+  const headers = new Headers(options.headers || {});
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+    const csrf = getCookie('bogazici_csrf');
+    if (csrf) headers.set('X-CSRF-Token', csrf);
+  }
+  const res = await fetch(url, { ...options, method, headers, credentials: 'same-origin' });
+  if (res.status === 401 && !url.startsWith('/api/auth/login')) {
+    showLogin();
+  }
+  return res;
+}
+
+async function safeJson(res) {
+  try {
+    return await res.json();
+  } catch (_) {
+    return {};
+  }
+}
+
+function showLogin(message) {
+  document.getElementById('login-overlay').classList.remove('hidden');
+  const errEl = document.getElementById('login-error');
+  if (message) {
+    errEl.textContent = message;
+    errEl.classList.remove('hidden');
+  } else {
+    errEl.classList.add('hidden');
+  }
+}
+
+function applySession(user, testEnabled) {
+  state.user = user;
+  state.testEndpointsEnabled = Boolean(testEnabled);
+  document.getElementById('login-overlay').classList.add('hidden');
+  document.getElementById('current-user-badge').textContent = `${user.full_name} (${user.role})`;
+  document.getElementById('btn-simulate-reply').classList.toggle('hidden', !state.testEndpointsEnabled);
+  const canWrite = user.role === 'ADMIN' || user.role === 'SALES';
+  ['btn-open-csv', 'btn-open-campaign', 'btn-send-reply', 'btn-suppress-company'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle('hidden', !canWrite);
+  });
+  const responderInput = document.getElementById('responder-name');
+  if (!responderInput.value) responderInput.value = user.full_name;
+}
 
 const CLASSIFICATION_STYLES = {
   TEKLIF_TALEBI: { label: 'Teklif Talebi', cls: 'bg-emerald-100 text-emerald-800 border border-emerald-200' },
@@ -66,7 +126,7 @@ function showToast(message, type = 'info') {
 
 async function fetchStats() {
   try {
-    const res = await fetch('/api/stats');
+    const res = await apiFetch('/api/stats');
     if (!res.ok) return;
     const data = await res.json();
     document.getElementById('kpi-quota').textContent = `${data.sent_today} / ${data.daily_limit}`;
@@ -84,7 +144,7 @@ async function fetchReplies() {
   if (classification) params.set('classification', classification);
   if (salesStatus) params.set('sales_status', salesStatus);
 
-  const res = await fetch(`/api/replies?${params.toString()}`);
+  const res = await apiFetch(`/api/replies?${params.toString()}`);
   if (!res.ok) {
     showToast('Gelen yanıtlar yüklenemedi.', 'error');
     return;
@@ -128,7 +188,7 @@ function renderRepliesList() {
         <button type="button" data-reply-id="${reply.id}"
           class="reply-item w-full text-left p-3.5 hover:bg-blue-50/60 transition ${isSelected ? 'bg-blue-50 border-l-4 border-blue-600' : ''}">
           <div class="flex items-center justify-between gap-2 mb-1">
-            <span class="text-xs font-bold text-navy-900 truncate">${escapeHtml(companyName)}</span>
+            <span class="text-xs font-bold text-navy-900 truncate">${reply.is_test ? '<span class="text-amber-600">[TEST]</span> ' : ''}${escapeHtml(companyName)}</span>
             <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full whitespace-nowrap ${style.cls}">
               ${escapeHtml(style.label)}
             </span>
@@ -212,20 +272,48 @@ function renderReplyDetail(reply) {
     </div>
   `);
 
+  const MANUAL_STATUS_BADGES = {
+    SENT: { label: 'Gönderildi', cls: 'bg-emerald-100 text-emerald-800 border border-emerald-200' },
+    PROCESSING: { label: 'Gönderiliyor', cls: 'bg-blue-100 text-blue-800 border border-blue-200' },
+    FAILED: { label: 'Başarısız', cls: 'bg-rose-100 text-rose-800 border border-rose-200' },
+    UNCERTAIN: { label: 'Belirsiz (UNCERTAIN)', cls: 'bg-amber-100 text-amber-900 border border-amber-300' },
+  };
+
+  let hasUncertainOrProcessing = false;
   (reply.manual_responses || []).forEach((mr) => {
+    const st = mr.status || 'SENT';
+    if (st === 'UNCERTAIN' || st === 'PROCESSING') hasUncertainOrProcessing = true;
+    const badgeInfo = MANUAL_STATUS_BADGES[st] || MANUAL_STATUS_BADGES.SENT;
+    const extraNotice = st === 'UNCERTAIN'
+      ? `<div class="mt-2 p-2 rounded bg-amber-50 border border-amber-300 text-[11px] text-amber-900">Mesajın SMTP sunucusuna ulaşıp ulaşmadığı kesin olarak doğrulanamadı. Çift gönderimi önlemek için otomatik tekrar yapılmadı.</div>`
+      : '';
     blocks.push(`
       <div class="bg-navy-900/5 border border-navy-800/20 rounded-lg p-3 shadow-xs">
-        <div class="flex items-center justify-between text-[11px] text-navy-900 font-semibold mb-1">
+        <div class="flex items-center justify-between gap-2 text-[11px] text-navy-900 font-semibold mb-1">
           <span>Temsilci Yanıtı: ${escapeHtml(mr.responder_name)} (info@bogazicisu.com)</span>
-          <span>${formatDate(mr.sent_at)}</span>
+          <span class="flex items-center gap-1.5">
+            <span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${badgeInfo.cls}">${escapeHtml(badgeInfo.label)}</span>
+            <span>${formatDate(mr.sent_at)}</span>
+          </span>
         </div>
         <div class="text-xs font-semibold text-slate-800 mb-1">${escapeHtml(mr.response_subject)}</div>
         <pre class="text-xs text-slate-700 whitespace-pre-wrap font-sans">${escapeHtml(mr.response_body)}</pre>
+        ${extraNotice}
       </div>
     `);
   });
 
   threadEl.innerHTML = blocks.join('');
+
+  const sendBtn = document.getElementById('btn-send-reply');
+  if (sendBtn && state.user && (state.user.role === 'ADMIN' || state.user.role === 'SALES')) {
+    sendBtn.disabled = hasUncertainOrProcessing;
+    sendBtn.classList.toggle('opacity-50', hasUncertainOrProcessing);
+    sendBtn.classList.toggle('cursor-not-allowed', hasUncertainOrProcessing);
+    sendBtn.title = hasUncertainOrProcessing
+      ? 'Önceki gönderim sonucu belirsiz (UNCERTAIN) veya devam ediyor; çift gönderimi önlemek için tekrar gönderim kapalı.'
+      : '';
+  }
 }
 
 async function refreshAll() {
@@ -259,7 +347,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // Durum güncelleme
   document.getElementById('detail-status-select').addEventListener('change', async (e) => {
     if (!state.selectedReplyId) return;
-    const res = await fetch(`/api/replies/${state.selectedReplyId}/status`, {
+    const res = await apiFetch(`/api/replies/${state.selectedReplyId}/status`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sales_status: e.target.value }),
@@ -287,7 +375,7 @@ document.addEventListener('DOMContentLoaded', () => {
     submitBtn.textContent = 'Gönderiliyor...';
 
     try {
-      const res = await fetch(`/api/replies/${state.selectedReplyId}/respond`, {
+      const res = await apiFetch(`/api/replies/${state.selectedReplyId}/respond`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -296,9 +384,10 @@ document.addEventListener('DOMContentLoaded', () => {
           response_body: responseBody,
         }),
       });
-      const data = await res.json();
+      const data = await safeJson(res);
       if (!res.ok) {
-        showToast(data.detail || 'Yanıt gönderilemedi.', 'error');
+        showToast(data.detail || 'Yanıt gönderilemedi.', res.status === 502 ? 'warning' : 'error');
+        await refreshAll();
         return;
       }
       document.getElementById('response-body').value = '';
@@ -315,7 +404,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Test yanıtı simülasyonu
   document.getElementById('btn-simulate-reply').addEventListener('click', async () => {
-    const res = await fetch('/api/replies/simulate-inbound', {
+    const res = await apiFetch('/api/replies/simulate-inbound', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
@@ -326,7 +415,7 @@ document.addEventListener('DOMContentLoaded', () => {
       showToast('Örnek müşteri yanıtı oluşturuldu.', 'success');
       await refreshAll();
     } else {
-      const err = await res.json();
+      const err = await safeJson(res);
       showToast(err.detail || 'Simülasyon başarısız.', 'error');
     }
   });
@@ -358,12 +447,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const formData = new FormData();
     formData.append('file', fileInput.files[0]);
 
-    const res = await fetch('/api/companies/import-csv', { method: 'POST', body: formData });
-    const data = await res.json();
+    const res = await apiFetch('/api/companies/import-csv', { method: 'POST', body: formData });
+    const data = await safeJson(res);
     const resultEl = document.getElementById('csv-result');
     resultEl.classList.remove('hidden');
     if (res.ok) {
-      resultEl.textContent = `Eklenen: ${data.added} | Mükerrer Atlanan: ${data.skipped_duplicate} | Hata: ${data.errors.length}`;
+      resultEl.textContent = `Eklenen: ${data.added} | Mükerrer Atlanan: ${data.skipped_duplicate} | Ret Listesinde: ${data.skipped_suppressed || 0} | Hata: ${data.errors.length}`;
       showToast('CSV içe aktarma tamamlandı.', 'success');
       await refreshAll();
     } else {
@@ -376,12 +465,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const sectorKey = document.getElementById('campaign-sector-key').value;
     const batchLimit = Number(document.getElementById('campaign-batch-limit').value) || 40;
 
-    const res = await fetch('/api/campaigns/schedule', {
+    const res = await apiFetch('/api/campaigns/schedule', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sector_key: sectorKey, batch_limit: batchLimit }),
     });
-    const data = await res.json();
+    const data = await safeJson(res);
     const resultEl = document.getElementById('campaign-result');
     resultEl.classList.remove('hidden');
     if (res.ok) {
@@ -393,5 +482,67 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  refreshAll();
+  // Firmayı merkezi ret listesine ekleme
+  document.getElementById('btn-suppress-company').addEventListener('click', async () => {
+    const reply = state.replies.find((r) => r.id === state.selectedReplyId);
+    if (!reply || !reply.company) {
+      showToast('Bu yanıt bir firmayla eşleşmediği için ret listesine eklenemiyor.', 'warning');
+      return;
+    }
+    if (!window.confirm(`${reply.company.company_name} tüm kampanyalar için ret listesine eklenecek ve bekleyen gönderimler iptal edilecek. Onaylıyor musunuz?`)) {
+      return;
+    }
+    const res = await apiFetch(`/api/companies/${reply.company.id}/suppress`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: 'MANUAL_OPT_OUT', notes: `Panel - yanıt #${reply.id}` }),
+    });
+    const data = await safeJson(res);
+    if (res.ok) {
+      showToast(`Ret listesine eklendi. İptal edilen bekleyen e-posta: ${data.cancelled_emails}`, 'success');
+      await refreshAll();
+    } else {
+      showToast(data.detail || 'Ret işlemi başarısız.', 'error');
+    }
+  });
+
+  // Giriş / çıkış
+  document.getElementById('login-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const username = document.getElementById('login-username').value.trim();
+    const password = document.getElementById('login-password').value;
+    const res = await apiFetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+    const data = await safeJson(res);
+    document.getElementById('login-password').value = '';
+    if (!res.ok) {
+      showLogin(data.detail || 'Giriş başarısız.');
+      return;
+    }
+    applySession(data.user, data.test_endpoints_enabled);
+    await refreshAll();
+  });
+
+  document.getElementById('btn-logout').addEventListener('click', async () => {
+    await apiFetch('/api/auth/logout', { method: 'POST' });
+    state.user = null;
+    state.replies = [];
+    state.selectedReplyId = null;
+    showLogin();
+  });
+
+  // Mevcut oturumu doğrula; geçerliyse paneli yükle
+  (async () => {
+    const res = await apiFetch('/api/auth/me');
+    if (res.ok) {
+      const data = await safeJson(res);
+      applySession(data.user, data.test_endpoints_enabled);
+      await refreshAll();
+    } else {
+      showLogin();
+    }
+  })();
 });
