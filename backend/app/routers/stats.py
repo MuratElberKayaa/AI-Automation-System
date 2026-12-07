@@ -2,7 +2,13 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import MAX_ALLOWED_DAILY_EMAIL_LIMIT, settings
+from app.config import (
+    MAX_ALLOWED_DAILY_EMAIL_LIMIT,
+    MAX_ALLOWED_FIVE_MIN_EMAIL_LIMIT,
+    MAX_ALLOWED_HOURLY_EMAIL_LIMIT,
+    MAX_ALLOWED_ONE_MIN_IDENTICAL_LIMIT,
+    settings,
+)
 from app.database import get_db
 from app.models import (
     AuditLog,
@@ -17,6 +23,7 @@ from app.schemas import AuditLogRead, StatsResponse
 from app.security import require_roles
 from app.services.queue_service import (
     count_daily_used_quota,
+    count_rolling_window_usage,
     default_sender_account,
     get_istanbul_quota_window,
 )
@@ -96,7 +103,13 @@ async def get_stats(
     suppressed_count = await _count(select(func.count(SuppressionEntry.id)))
 
     daily_limit = min(settings.daily_email_limit, MAX_ALLOWED_DAILY_EMAIL_LIMIT)
+    hourly_limit = min(settings.hourly_email_limit, MAX_ALLOWED_HOURLY_EMAIL_LIMIT)
+    five_min_limit = min(settings.five_min_email_limit, MAX_ALLOWED_FIVE_MIN_EMAIL_LIMIT)
+    one_min_identical_limit = min(
+        settings.one_min_identical_limit, MAX_ALLOWED_ONE_MIN_IDENTICAL_LIMIT
+    )
     used_quota = await count_daily_used_quota(db, include_queued=True)
+    _, sent_last_hour, sent_last_5_min, _ = await count_rolling_window_usage(db)
 
     return StatsResponse(
         daily_limit=daily_limit,
@@ -110,6 +123,11 @@ async def get_stats(
         new_replies_count=new_replies_count,
         suppressed_count=suppressed_count,
         uncertain_emails_count=uncertain_count,
+        hourly_limit=hourly_limit,
+        sent_last_hour=sent_last_hour,
+        five_min_limit=five_min_limit,
+        sent_last_5_min=sent_last_5_min,
+        one_min_identical_limit=one_min_identical_limit,
     )
 
 

@@ -304,6 +304,9 @@ async def test_05_opted_out_company_suppression_and_csv_reimport_guard(client, d
 # ------------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_06_two_workers_cannot_claim_same_outbound_email(db_session_factory):
+    # Sabit hafta içi mesai anı (Pazartesi 11:00 Europe/Istanbul -> 08:00 UTC)
+    weekday_ref = datetime(2026, 12, 7, 8, 0, 0, tzinfo=timezone.utc)
+
     async with db_session_factory() as setup_db:
         comp = Company(
             company_name="Atomik Test A.Ş.",
@@ -323,13 +326,10 @@ async def test_06_two_workers_cannot_claim_same_outbound_email(db_session_factor
             body_rendered="İçerik",
             message_id="<atomic-1@bogazicisu.com>",
             status="QUEUED",
-            scheduled_at=datetime.now(timezone.utc) - timedelta(minutes=1),
+            scheduled_at=weekday_ref - timedelta(minutes=1),
         )
         setup_db.add(oe)
         await setup_db.commit()
-
-    # Sabit hafta içi mesai anı (Pazartesi 11:00 Europe/Istanbul -> 08:00 UTC)
-    weekday_ref = datetime(2026, 12, 7, 8, 0, 0, tzinfo=timezone.utc)
 
     async def _worker_claim(worker_name: str):
         async with db_session_factory() as w_db:

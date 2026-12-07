@@ -10,8 +10,10 @@ import ssl
 import uuid
 from dataclasses import dataclass
 from email.message import EmailMessage
+from email.utils import getaddresses
 
 from app.config import is_placeholder_or_empty, settings
+from app.services.compliance import is_valid_email_address
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +78,63 @@ def assert_smtp_production_ready() -> None:
         )
 
 
+FORBIDDEN_BULK_HEADERS = ("Cc", "Bcc", "Resent-To", "Resent-Cc", "Resent-Bcc")
+
+
+def validate_single_recipient(to_email: str) -> str:
+    """Tek bir SMTP isteğinde yalnızca 1 geçerli alıcıya izin verir (FAZ 5.15).
+
+    Virgül, noktalı virgül, satır sonu karakteri veya çoklu adres enjeksiyonunu
+    SMTP bağlantısı açılmadan kesin olarak reddeder.
+    """
+    if not to_email or not isinstance(to_email, str):
+        raise SMTPDeliveryFailedError(
+            "INVALID_RECIPIENT",
+            "Alıcı e-posta adresi boş olamaz.",
+        )
+    if any(ch in to_email for ch in ("\r", "\n")):
+        raise SMTPDeliveryFailedError(
+            "HEADER_INJECTION_BLOCKED",
+            "E-posta başlıklarında geçersiz satır sonu karakteri tespit edildi.",
+        )
+    if "," in to_email or ";" in to_email:
+        raise SMTPDeliveryFailedError(
+            "MULTIPLE_RECIPIENTS_BLOCKED",
+            "Tek SMTP isteğinde birden fazla alıcı (',' veya ';') kesinlikle yasaktır.",
+        )
+    cleaned = to_email.strip()
+    parsed = getaddresses([cleaned])
+    if len(parsed) != 1:
+        raise SMTPDeliveryFailedError(
+            "MULTIPLE_RECIPIENTS_BLOCKED",
+            "Alıcı alanı tam olarak tek bir e-posta adresi içermelidir.",
+        )
+    addr = parsed[0][1].strip()
+    if addr != cleaned or not is_valid_email_address(addr):
+        raise SMTPDeliveryFailedError(
+            "INVALID_RECIPIENT",
+            "Alıcı e-posta adresi geçerli tekil RFC adres formatında olmalıdır.",
+        )
+    return addr.lower()
+
+
+def assert_no_bulk_headers(msg: EmailMessage) -> None:
+    """E-posta başlıklarında CC, BCC veya çoklu yönlendirme başlığı olmadığını doğrular."""
+    for header in FORBIDDEN_BULK_HEADERS:
+        if msg.get_all(header):
+            raise SMTPDeliveryFailedError(
+                "BULK_HEADER_BLOCKED",
+                f"Toplu/çoklu gönderim başlığı ({header}) kesinlikle yasaktır.",
+            )
+    to_headers = msg.get_all("To") or []
+    parsed_to = getaddresses(to_headers)
+    if len(to_headers) != 1 or len(parsed_to) != 1:
+        raise SMTPDeliveryFailedError(
+            "MULTIPLE_RECIPIENTS_BLOCKED",
+            "To başlığı tam olarak tek bir alıcı içermelidir.",
+        )
+
+
 def _send_smtp_sync(
     to_email: str,
     subject: str,
@@ -85,7 +144,8 @@ def _send_smtp_sync(
     references: str | None = None,
 ) -> None:
     """Senkron SMTP gönderimini 465 SSL/TLS veya 587 STARTTLS üzerinden gerçekleştirir."""
-    if "\r" in to_email or "\n" in to_email or "\r" in subject or "\n" in subject:
+    clean_to = validate_single_recipient(to_email)
+    if "\r" in subject or "\n" in subject:
         raise SMTPDeliveryFailedError(
             "HEADER_INJECTION_BLOCKED",
             "E-posta başlıklarında geçersiz satır sonu karakteri tespit edildi.",
@@ -94,7 +154,7 @@ def _send_smtp_sync(
     msg = EmailMessage()
     from_name = (settings.smtp_from_name or "Boğaziçi Su Arıtım Teknolojileri").strip()
     msg["From"] = f"{from_name} <{settings.smtp_from_email}>"
-    msg["To"] = to_email
+    msg["To"] = clean_to
     msg["Reply-To"] = settings.smtp_from_email
     msg["Subject"] = subject
     msg["Message-ID"] = message_id
@@ -105,6 +165,7 @@ def _send_smtp_sync(
         msg["References"] = references
 
     msg.set_content(body_text, subtype="plain", charset="utf-8")
+    assert_no_bulk_headers(msg)
 
     context = ssl.create_default_context()
     use_implicit_ssl = settings.smtp_secure and settings.smtp_port == 465
@@ -115,7 +176,9 @@ def _send_smtp_sync(
                 settings.smtp_host, settings.smtp_port, context=context, timeout=20
             ) as server:
                 server.login(settings.smtp_user, settings.smtp_password)
-                server.send_message(msg)
+                server.send_message(
+                    msg, from_addr=settings.smtp_from_email, to_addrs=[clean_to]
+                )
         else:
             with smtplib.SMTP(
                 settings.smtp_host, settings.smtp_port, timeout=20
@@ -124,7 +187,9 @@ def _send_smtp_sync(
                 server.starttls(context=context)
                 server.ehlo()
                 server.login(settings.smtp_user, settings.smtp_password)
-                server.send_message(msg)
+                server.send_message(
+                    msg, from_addr=settings.smtp_from_email, to_addrs=[clean_to]
+                )
     except smtplib.SMTPAuthenticationError as exc:
         logger.error("SMTP kimlik doğrulama hatası (sunucu=%s)", settings.smtp_host)
         raise SMTPDeliveryFailedError(
@@ -167,6 +232,7 @@ async def send_corporate_email(
     `message_id` verilirse (kuyruk kaydındaki `<uuid@bogazicisu.com>`) birebir o değer
     Message-ID başlığı olarak kullanılır; böylece gelen yanıtlar thread eşleştirilebilir.
     """
+    clean_to = validate_single_recipient(to_email)
     message_id = message_id or f"<{uuid.uuid4()}@bogazicisu.com>"
 
     blocked, block_reason = is_production_smtp_blocked()
@@ -183,7 +249,7 @@ async def send_corporate_email(
 
     await asyncio.to_thread(
         _send_smtp_sync,
-        to_email,
+        clean_to,
         subject,
         body_text,
         message_id,

@@ -11,6 +11,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PLACEHOLDER_PREFIXES = ("change_me", "your_", "placeholder", "example", "replace_me")
 MAX_ALLOWED_DAILY_EMAIL_LIMIT = 40
+MAX_ALLOWED_HOURLY_EMAIL_LIMIT = 100
+MAX_ALLOWED_FIVE_MIN_EMAIL_LIMIT = 10
+MAX_ALLOWED_ONE_MIN_IDENTICAL_LIMIT = 20
 
 
 def is_placeholder_or_empty(value: str | None) -> bool:
@@ -46,6 +49,9 @@ class Settings(BaseSettings):
     internal_api_token: str = Field(default="")
 
     daily_email_limit: int = Field(default=40, ge=1, le=MAX_ALLOWED_DAILY_EMAIL_LIMIT)
+    hourly_email_limit: int = Field(default=100, ge=1, le=MAX_ALLOWED_HOURLY_EMAIL_LIMIT)
+    five_min_email_limit: int = Field(default=10, ge=1, le=MAX_ALLOWED_FIVE_MIN_EMAIL_LIMIT)
+    one_min_identical_limit: int = Field(default=20, ge=1, le=MAX_ALLOWED_ONE_MIN_IDENTICAL_LIMIT)
     min_send_delay_seconds: int = Field(default=240, ge=60, le=3600)
     max_send_delay_seconds: int = Field(default=480, ge=60, le=7200)
 

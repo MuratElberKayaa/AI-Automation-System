@@ -188,6 +188,11 @@ class StatsResponse(BaseModel):
     new_replies_count: int
     suppressed_count: int = 0
     uncertain_emails_count: int = 0
+    hourly_limit: int = 100
+    sent_last_hour: int = 0
+    five_min_limit: int = 10
+    sent_last_5_min: int = 0
+    one_min_identical_limit: int = 20
 
 
 SalesStatusType = Literal[

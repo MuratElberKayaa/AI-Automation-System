@@ -15,6 +15,7 @@ services:
       - ./db/migrations/001_faz5_hardening.sql:/docker-entrypoint-initdb.d/02_faz5_hardening.sql:ro
       - ./db/migrations/002_faz5_10_quota_and_window.sql:/docker-entrypoint-initdb.d/03_faz5_10_quota_and_window.sql:ro
       - ./db/migrations/003_faz5_12_manual_reply_atomicity.sql:/docker-entrypoint-initdb.d/04_faz5_12_manual_reply_atomicity.sql:ro
+      - ./db/migrations/004_faz5_15_multiwindow_quota_and_content_guard.sql:/docker-entrypoint-initdb.d/05_faz5_15_multiwindow_quota_and_content_guard.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 10s

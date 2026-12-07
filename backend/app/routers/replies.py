@@ -25,6 +25,10 @@ from app.schemas import (
     SimulateInboundRequest,
 )
 from app.security import get_client_ip, require_roles, write_audit_log
+from app.services.content_fingerprint import (
+    compute_content_hash,
+    compute_template_fingerprint,
+)
 from app.services.mailer import (
     SMTPDeliveryFailedError,
     SMTPDeliveryUncertainError,
@@ -143,6 +147,16 @@ async def respond_to_reply(
     message_id = f"<{uuid.uuid4()}@bogazicisu.com>"
     daily_cap = min(settings.daily_email_limit, MAX_ALLOWED_DAILY_EMAIL_LIMIT)
 
+    content_hash = compute_content_hash(
+        payload.response_subject, payload.response_body
+    )
+    template_fingerprint = compute_template_fingerprint(
+        subject=payload.response_subject,
+        body=payload.response_body,
+        company_name=reply.company.company_name if reply.company else None,
+        recipient_email=reply.sender_email,
+    )
+
     reserved, manual_response_id, reject_code, reject_reason = (
         await reserve_manual_response_slot(
             db,
@@ -155,6 +169,8 @@ async def respond_to_reply(
             delivery_mode=delivery_mode,
             daily_limit=daily_cap,
             duplicate_window_seconds=DUPLICATE_RESPONSE_WINDOW_SECONDS,
+            content_hash=content_hash,
+            template_fingerprint=template_fingerprint,
         )
     )
     if not reserved or manual_response_id is None:
@@ -166,6 +182,9 @@ async def respond_to_reply(
             "DUPLICATE_RECENT": status.HTTP_409_CONFLICT,
             "OUTSIDE_SEND_WINDOW": status.HTTP_403_FORBIDDEN,
             "DAILY_QUOTA_EXCEEDED": status.HTTP_429_TOO_MANY_REQUESTS,
+            "HOURLY_QUOTA_EXCEEDED": status.HTTP_429_TOO_MANY_REQUESTS,
+            "FIVE_MIN_QUOTA_EXCEEDED": status.HTTP_429_TOO_MANY_REQUESTS,
+            "IDENTICAL_CONTENT_RATE_EXCEEDED": status.HTTP_429_TOO_MANY_REQUESTS,
         }
         await write_audit_log(
             db,

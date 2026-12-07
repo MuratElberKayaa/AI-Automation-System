@@ -25,6 +25,10 @@ from app.schemas import (
 )
 from app.security import get_client_ip, require_roles, write_audit_log
 from app.services.compliance import evaluate_send_eligibility
+from app.services.content_fingerprint import (
+    compute_content_hash,
+    compute_template_fingerprint,
+)
 from app.services.queue_service import (
     count_daily_used_quota,
     default_sender_account,
@@ -205,6 +209,14 @@ async def schedule_campaign(
             status="QUEUED",
             scheduled_at=scheduled_at,
             is_test=False,
+            content_hash=compute_content_hash(subject, body_rendered),
+            template_fingerprint=compute_template_fingerprint(
+                subject=subject,
+                body=body_rendered,
+                template_id=template.id,
+                subject_template=template.subject_template,
+                body_template=template.body_template,
+            ),
         )
         db.add(outbound)
         created_records.append((outbound, company))

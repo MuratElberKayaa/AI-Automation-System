@@ -15,7 +15,13 @@ from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import MAX_ALLOWED_DAILY_EMAIL_LIMIT, settings
+from app.config import (
+    MAX_ALLOWED_DAILY_EMAIL_LIMIT,
+    MAX_ALLOWED_FIVE_MIN_EMAIL_LIMIT,
+    MAX_ALLOWED_HOURLY_EMAIL_LIMIT,
+    MAX_ALLOWED_ONE_MIN_IDENTICAL_LIMIT,
+    settings,
+)
 from app.models import (
     Company,
     InboundReply,
@@ -26,6 +32,10 @@ from app.models import (
 )
 from app.security import write_audit_log
 from app.services.compliance import FREE_WEBMAIL_DOMAINS, evaluate_send_eligibility
+from app.services.content_fingerprint import (
+    compute_content_hash,
+    compute_template_fingerprint,
+)
 
 ISTANBUL_TZ = ZoneInfo("Europe/Istanbul")
 QUOTA_RESET_TIME = dt_time(9, 0, 0)
@@ -185,6 +195,15 @@ async def ensure_runtime_state(db: AsyncSession) -> QueueRuntimeState:
                 daily_limit=min(
                     settings.daily_email_limit, MAX_ALLOWED_DAILY_EMAIL_LIMIT
                 ),
+                hourly_limit=min(
+                    settings.hourly_email_limit, MAX_ALLOWED_HOURLY_EMAIL_LIMIT
+                ),
+                five_min_limit=min(
+                    settings.five_min_email_limit, MAX_ALLOWED_FIVE_MIN_EMAIL_LIMIT
+                ),
+                one_min_identical_limit=min(
+                    settings.one_min_identical_limit, MAX_ALLOWED_ONE_MIN_IDENTICAL_LIMIT
+                ),
                 min_delay_seconds=settings.min_send_delay_seconds,
                 max_delay_seconds=settings.max_send_delay_seconds,
             )
@@ -273,6 +292,230 @@ async def count_daily_used_quota(
     return used_outbound + used_manual
 
 
+async def count_rolling_window_usage(
+    db: AsyncSession,
+    *,
+    reference_utc: datetime | None = None,
+    sender_account: str | None = None,
+    content_hash: str | None = None,
+    template_fingerprint: str | None = None,
+) -> tuple[int, int, int, int]:
+    """Tek gönderici hesabında günlük (09:00 İst), kayan 60 dk, kayan 5 dk ve kayan 1 dk
+    aynı konu/içerik veya şablon parmak izi REAL_SMTP tüketimini ortak olarak sayar.
+
+    - SIMULATED ve kesin FAILED kayıtlar HARİÇTİR.
+    - SENT, PROCESSING ve UNCERTAIN (is_test=TRUE REAL_SMTP dahil) kayıtlar DAHİLDİR.
+    Dönüş: (daily_used, hourly_used, five_min_used, one_min_identical_used)
+    """
+    now_utc = _as_utc(reference_utc) or datetime.now(timezone.utc)
+    period_start, period_end = get_istanbul_quota_window(now_utc)
+    norm_sender = normalize_email(sender_account) or default_sender_account()
+    scan_floor = min(period_start, now_utc - timedelta(minutes=60))
+    hour_cutoff = now_utc - timedelta(minutes=60)
+    five_min_cutoff = now_utc - timedelta(minutes=5)
+    one_min_cutoff = now_utc - timedelta(seconds=60)
+
+    out_rows = (
+        await db.execute(
+            select(
+                OutboundEmail.status,
+                OutboundEmail.sent_at,
+                OutboundEmail.processing_started_at,
+                OutboundEmail.content_hash,
+                OutboundEmail.template_fingerprint,
+                OutboundEmail.subject,
+                OutboundEmail.body_rendered,
+            ).where(
+                func.lower(func.trim(OutboundEmail.sender_account)) == norm_sender,
+                OutboundEmail.delivery_mode == "REAL_SMTP",
+                OutboundEmail.status.in_(("SENT", "PROCESSING", "UNCERTAIN")),
+            )
+        )
+    ).all()
+
+    man_rows = (
+        await db.execute(
+            select(
+                ManualResponse.status,
+                ManualResponse.sent_at,
+                ManualResponse.processing_started_at,
+                ManualResponse.content_hash,
+                ManualResponse.template_fingerprint,
+                ManualResponse.response_subject,
+                ManualResponse.response_body,
+            ).where(
+                func.lower(func.trim(ManualResponse.sender_account)) == norm_sender,
+                ManualResponse.delivery_mode == "REAL_SMTP",
+                ManualResponse.status.in_(("SENT", "PROCESSING", "UNCERTAIN")),
+            )
+        )
+    ).all()
+
+    daily_used = 0
+    hourly_used = 0
+    five_min_used = 0
+    one_min_dup = 0
+    check_dup = bool(content_hash or template_fingerprint)
+
+    for status_val, sent_at, proc_at, chash, tfp, subj, body in (*out_rows, *man_rows):
+        raw_ts = (
+            (sent_at or proc_at)
+            if status_val == "SENT"
+            else (proc_at or sent_at)
+        )
+        ev_ts = _as_utc(raw_ts)
+        if ev_ts is None or ev_ts < scan_floor:
+            continue
+
+        if period_start <= ev_ts < period_end:
+            daily_used += 1
+        if hour_cutoff <= ev_ts <= now_utc:
+            hourly_used += 1
+        if five_min_cutoff <= ev_ts <= now_utc:
+            five_min_used += 1
+        if check_dup and one_min_cutoff <= ev_ts <= now_utc:
+            eff_hash = chash or compute_content_hash(subj or "", body or "")
+            if (content_hash and eff_hash == content_hash) or (
+                template_fingerprint and tfp and tfp == template_fingerprint
+            ):
+                one_min_dup += 1
+
+    return daily_used, hourly_used, five_min_used, one_min_dup
+
+
+async def evaluate_sender_rate_limits(
+    db: AsyncSession,
+    *,
+    sender_account: str | None = None,
+    reference_utc: datetime | None = None,
+    content_hash: str | None = None,
+    template_fingerprint: str | None = None,
+    daily_limit: int | None = None,
+    hourly_limit: int | None = None,
+    five_min_limit: int | None = None,
+    one_min_identical_limit: int | None = None,
+) -> tuple[bool, str | None, str | None, int, int, int, int]:
+    """Tüm gönderim limitlerini (mesai, 40/gün, 100/60dk, 10/5dk, 20/1dk aynı içerik) değerlendirir."""
+    now_utc = _as_utc(reference_utc) or datetime.now(timezone.utc)
+    norm_sender = normalize_email(sender_account) or default_sender_account()
+    cap_daily = min(
+        max(daily_limit if daily_limit is not None else settings.daily_email_limit, 1),
+        MAX_ALLOWED_DAILY_EMAIL_LIMIT,
+    )
+    cap_hourly = min(
+        max(hourly_limit if hourly_limit is not None else settings.hourly_email_limit, 1),
+        MAX_ALLOWED_HOURLY_EMAIL_LIMIT,
+    )
+    cap_5m = min(
+        max(five_min_limit if five_min_limit is not None else settings.five_min_email_limit, 1),
+        MAX_ALLOWED_FIVE_MIN_EMAIL_LIMIT,
+    )
+    cap_1m = min(
+        max(
+            one_min_identical_limit
+            if one_min_identical_limit is not None
+            else settings.one_min_identical_limit,
+            1,
+        ),
+        MAX_ALLOWED_ONE_MIN_IDENTICAL_LIMIT,
+    )
+
+    if _is_postgres(db):
+        row = (
+            await db.execute(
+                text(
+                    "SELECT allowed, reject_code, reject_reason, "
+                    "daily_used, hourly_used, five_min_used, one_min_identical_used "
+                    "FROM evaluate_sender_rate_limits("
+                    ":sender, :ref_time, :chash, :tfp, :daily, :hourly, :five_min, :one_min)"
+                ),
+                {
+                    "sender": norm_sender,
+                    "ref_time": now_utc,
+                    "chash": content_hash,
+                    "tfp": template_fingerprint,
+                    "daily": cap_daily,
+                    "hourly": cap_hourly,
+                    "five_min": cap_5m,
+                    "one_min": cap_1m,
+                },
+            )
+        ).first()
+        if not row:
+            return False, "RATE_LIMIT_ERROR", "Kota değerlendirmesi yapılamadı.", 0, 0, 0, 0
+        return (
+            bool(row[0]),
+            row[1],
+            row[2],
+            int(row[3] or 0),
+            int(row[4] or 0),
+            int(row[5] or 0),
+            int(row[6] or 0),
+        )
+
+    if not is_within_send_window(now_utc):
+        return (
+            False,
+            "OUTSIDE_SEND_WINDOW",
+            "Gerçek e-posta gönderimi yalnızca Pazartesi–Cuma 09:00–18:00 (Europe/Istanbul) saatleri arasında yapılabilir.",
+            0,
+            0,
+            0,
+            0,
+        )
+
+    daily_used, hourly_used, five_min_used, one_min_dup = (
+        await count_rolling_window_usage(
+            db,
+            reference_utc=now_utc,
+            sender_account=norm_sender,
+            content_hash=content_hash,
+            template_fingerprint=template_fingerprint,
+        )
+    )
+    if daily_used >= cap_daily:
+        return (
+            False,
+            "DAILY_QUOTA_EXCEEDED",
+            f"Günlük ortak gerçek gönderim kotasına ({cap_daily}/gün, 09:00 İstanbul sıfırlamalı) ulaşıldı.",
+            daily_used,
+            hourly_used,
+            five_min_used,
+            one_min_dup,
+        )
+    if hourly_used >= cap_hourly:
+        return (
+            False,
+            "HOURLY_QUOTA_EXCEEDED",
+            f"Saatlik ortak gerçek gönderim sınırına ({cap_hourly}/60 dk) ulaşıldı.",
+            daily_used,
+            hourly_used,
+            five_min_used,
+            one_min_dup,
+        )
+    if five_min_used >= cap_5m:
+        return (
+            False,
+            "FIVE_MIN_QUOTA_EXCEEDED",
+            f"5 dakikalık ortak gerçek gönderim sınırına ({cap_5m}/5 dk) ulaşıldı; lütfen kısa süre bekleyin.",
+            daily_used,
+            hourly_used,
+            five_min_used,
+            one_min_dup,
+        )
+    if (content_hash or template_fingerprint) and one_min_dup >= cap_1m:
+        return (
+            False,
+            "IDENTICAL_CONTENT_RATE_EXCEEDED",
+            f"1 dakika içinde aynı konu/içerik veya aynı şablonla gönderim sınırına ({cap_1m}/dk) ulaşıldı.",
+            daily_used,
+            hourly_used,
+            five_min_used,
+            one_min_dup,
+        )
+    return True, None, None, daily_used, hourly_used, five_min_used, one_min_dup
+
+
 async def claim_next_outbound_email(
     db: AsyncSession,
     *,
@@ -351,13 +594,18 @@ async def claim_next_outbound_email(
         if not ignore_interval_for_test and next_allowed and now_utc < next_allowed:
             return None
 
-        used_today = await count_daily_used_quota(
+        allowed_global, _, _, _, _, _, _ = await evaluate_sender_rate_limits(
             db,
-            include_queued=False,
-            reference_utc=now_utc,
             sender_account=norm_sender,
+            reference_utc=now_utc,
+            daily_limit=effective_limit,
+            hourly_limit=min(state.hourly_limit, MAX_ALLOWED_HOURLY_EMAIL_LIMIT),
+            five_min_limit=min(state.five_min_limit, MAX_ALLOWED_FIVE_MIN_EMAIL_LIMIT),
+            one_min_identical_limit=min(
+                state.one_min_identical_limit, MAX_ALLOWED_ONE_MIN_IDENTICAL_LIMIT
+            ),
         )
-        if used_today >= effective_limit:
+        if not allowed_global:
             return None
 
         suppressed_emails = {
@@ -401,6 +649,25 @@ async def claim_next_outbound_email(
             if not decision.eligible:
                 continue
 
+            cand_hash = outbound.content_hash or compute_content_hash(
+                outbound.subject, outbound.body_rendered
+            )
+            allowed_cand, _, _, _, _, _, _ = await evaluate_sender_rate_limits(
+                db,
+                sender_account=norm_sender,
+                reference_utc=now_utc,
+                content_hash=cand_hash,
+                template_fingerprint=outbound.template_fingerprint,
+                daily_limit=effective_limit,
+                hourly_limit=min(state.hourly_limit, MAX_ALLOWED_HOURLY_EMAIL_LIMIT),
+                five_min_limit=min(state.five_min_limit, MAX_ALLOWED_FIVE_MIN_EMAIL_LIMIT),
+                one_min_identical_limit=min(
+                    state.one_min_identical_limit, MAX_ALLOWED_ONE_MIN_IDENTICAL_LIMIT
+                ),
+            )
+            if not allowed_cand:
+                continue
+
             upd_result = await db.execute(
                 update(OutboundEmail)
                 .where(
@@ -413,6 +680,7 @@ async def claim_next_outbound_email(
                     processing_finished_at=None,
                     worker_id=worker_id,
                     attempt_count=OutboundEmail.attempt_count + 1,
+                    content_hash=cand_hash,
                 )
             )
             if upd_result.rowcount == 1:
@@ -579,8 +847,13 @@ async def reserve_manual_response_slot(
     daily_limit: int | None = None,
     duplicate_window_seconds: int = 120,
     reference_utc: datetime | None = None,
+    content_hash: str | None = None,
+    template_fingerprint: str | None = None,
+    hourly_limit: int | None = None,
+    five_min_limit: int | None = None,
+    one_min_identical_limit: int | None = None,
 ) -> tuple[bool, int | None, str | None, str | None]:
-    """Manuel yanıt için kampanyalarla ORTAK PostgreSQL kilidi ve kota rezervasyonu yapar.
+    """Manuel yanıt için kampanyalarla ORTAK PostgreSQL kilidi ve çoklu-pencere kota rezervasyonu yapar.
 
     Dönüş: (reserved, manual_response_id, reject_code, reject_reason)
     """
@@ -591,6 +864,26 @@ async def reserve_manual_response_slot(
         daily_limit if daily_limit is not None else settings.daily_email_limit,
         MAX_ALLOWED_DAILY_EMAIL_LIMIT,
     )
+    eff_hourly = min(
+        hourly_limit if hourly_limit is not None else settings.hourly_email_limit,
+        MAX_ALLOWED_HOURLY_EMAIL_LIMIT,
+    )
+    eff_5m = min(
+        five_min_limit if five_min_limit is not None else settings.five_min_email_limit,
+        MAX_ALLOWED_FIVE_MIN_EMAIL_LIMIT,
+    )
+    eff_1m = min(
+        one_min_identical_limit
+        if one_min_identical_limit is not None
+        else settings.one_min_identical_limit,
+        MAX_ALLOWED_ONE_MIN_IDENTICAL_LIMIT,
+    )
+    eff_content_hash = content_hash or compute_content_hash(
+        response_subject, response_body
+    )
+    eff_tpl_fp = template_fingerprint or compute_template_fingerprint(
+        subject=response_subject, body=response_body
+    )
 
     if _is_postgres(db):
         row = (
@@ -599,7 +892,8 @@ async def reserve_manual_response_slot(
                     "SELECT reserved, manual_response_id, reject_code, reject_reason "
                     "FROM reserve_manual_response_slot("
                     ":reply_id, :responder, :subj, :body, :msg_id, "
-                    ":sender, :mode, :daily_limit, :dup_window, :ref_time)"
+                    ":sender, :mode, :daily_limit, :dup_window, :ref_time, "
+                    ":content_hash, :tpl_fp, :hourly_limit, :five_min_limit, :one_min_limit)"
                 ),
                 {
                     "reply_id": inbound_reply_id,
@@ -612,6 +906,11 @@ async def reserve_manual_response_slot(
                     "daily_limit": effective_limit,
                     "dup_window": duplicate_window_seconds,
                     "ref_time": reference_utc,
+                    "content_hash": eff_content_hash,
+                    "tpl_fp": eff_tpl_fp,
+                    "hourly_limit": eff_hourly,
+                    "five_min_limit": eff_5m,
+                    "one_min_limit": eff_1m,
                 },
             )
         ).first()
@@ -641,14 +940,6 @@ async def reserve_manual_response_slot(
                 None,
                 "SUPPRESSED",
                 "Bu adres merkezi ret listesinde. Ticari ileti gönderimi engellendi.",
-            )
-
-        if mode == "REAL_SMTP" and not is_within_send_window(now_utc):
-            return (
-                False,
-                None,
-                "OUTSIDE_SEND_WINDOW",
-                "Gerçek e-posta gönderimi yalnızca Pazartesi–Cuma 09:00–18:00 (Europe/Istanbul) saatleri arasında yapılabilir.",
             )
 
         existing_responses = list(
@@ -696,19 +987,21 @@ async def reserve_manual_response_slot(
                 )
 
         if mode == "REAL_SMTP":
-            used = await count_daily_used_quota(
-                db,
-                include_queued=False,
-                reference_utc=now_utc,
-                sender_account=norm_sender,
-            )
-            if used >= effective_limit:
-                return (
-                    False,
-                    None,
-                    "DAILY_QUOTA_EXCEEDED",
-                    f"Günlük ortak gerçek gönderim kotasına ({effective_limit}/gün, 09:00 İstanbul sıfırlamalı) ulaşıldı.",
+            allowed, rej_code, rej_reason, _, _, _, _ = (
+                await evaluate_sender_rate_limits(
+                    db,
+                    sender_account=norm_sender,
+                    reference_utc=now_utc,
+                    content_hash=eff_content_hash,
+                    template_fingerprint=eff_tpl_fp,
+                    daily_limit=effective_limit,
+                    hourly_limit=eff_hourly,
+                    five_min_limit=eff_5m,
+                    one_min_identical_limit=eff_1m,
                 )
+            )
+            if not allowed:
+                return False, None, rej_code, rej_reason
 
         new_mr = ManualResponse(
             inbound_reply_id=inbound_reply_id,
@@ -721,6 +1014,8 @@ async def reserve_manual_response_slot(
             status="PROCESSING",
             processing_started_at=now_utc,
             sent_at=now_utc,
+            content_hash=eff_content_hash,
+            template_fingerprint=eff_tpl_fp,
         )
         db.add(new_mr)
         await db.commit()

@@ -172,6 +172,8 @@ class OutboundEmail(Base):
         String(30), nullable=False, default="REAL_SMTP"
     )
     is_test: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    template_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     company: Mapped["Company"] = relationship(back_populates="outbound_emails")
     template: Mapped["CampaignTemplate | None"] = relationship(
@@ -280,6 +282,8 @@ class ManualResponse(Base):
     )
     error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
     error_log: Mapped[str | None] = mapped_column(Text, nullable=True)
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    template_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     sent_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -344,6 +348,18 @@ class QueueRuntimeState(Base):
             "daily_limit >= 1 AND daily_limit <= 40",
             name="queue_runtime_state_daily_limit_check",
         ),
+        CheckConstraint(
+            "hourly_limit >= 1 AND hourly_limit <= 100",
+            name="queue_runtime_state_hourly_limit_check",
+        ),
+        CheckConstraint(
+            "five_min_limit >= 1 AND five_min_limit <= 10",
+            name="queue_runtime_state_five_min_limit_check",
+        ),
+        CheckConstraint(
+            "one_min_identical_limit >= 1 AND one_min_identical_limit <= 20",
+            name="queue_runtime_state_one_min_identical_limit_check",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
@@ -357,6 +373,9 @@ class QueueRuntimeState(Base):
         DateTime(timezone=True), nullable=True
     )
     daily_limit: Mapped[int] = mapped_column(Integer, nullable=False, default=40)
+    hourly_limit: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
+    five_min_limit: Mapped[int] = mapped_column(Integer, nullable=False, default=10)
+    one_min_identical_limit: Mapped[int] = mapped_column(Integer, nullable=False, default=20)
     min_delay_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=240)
     max_delay_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=480)
     updated_at: Mapped[datetime] = mapped_column(

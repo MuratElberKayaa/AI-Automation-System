@@ -472,8 +472,8 @@ async def test_dispatch_01_internal_endpoint_preserves_message_id_and_handles_ti
         def login(self, user, pwd):
             pass
 
-        def send_message(self, msg):
-            captured_messages.append(msg)
+        def send_message(self, msg, from_addr=None, to_addrs=None):
+            captured_messages.append((msg, from_addr, to_addrs))
 
     internal_headers = {"X-Internal-Token": settings.internal_api_token}
 
@@ -493,7 +493,11 @@ async def test_dispatch_01_internal_endpoint_preserves_message_id_and_handles_ti
         assert res2.json()["status"] == "IDLE"
 
     assert len(captured_messages) == 1
-    assert captured_messages[0]["Message-ID"] == "<exact-db-uuid-001@bogazicisu.com>"
+    msg_sent, _, to_addrs_sent = captured_messages[0]
+    assert msg_sent["Message-ID"] == "<exact-db-uuid-001@bogazicisu.com>"
+    assert to_addrs_sent == ["info@dispatchtest.com"]
+    assert msg_sent.get_all("Cc") is None
+    assert msg_sent.get_all("Bcc") is None
 
     # Şimdi timeout senaryosu: UNCERTAIN olmalı ve sonraki çağrıda tekrar gönderilmemeli
     oe_to = OutboundEmail(
