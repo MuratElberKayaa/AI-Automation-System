@@ -1,0 +1,114 @@
+{
+  "name": "01b - TEK YETKİLİ Kontrollü Gönderim (Backend Dispatch - Boğaziçi Su Arıtım)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## TEK YETKİLİ GÖNDERİM YOLU (FAZ 5.10)\n- Bu iş akışı sistemdeki **tek yetkili** giden e-posta tetikleyicisidir (`01_controlled_outbound_sender.json` devre dışı bırakılmıştır).\n- Çalışma penceresi: **Pazartesi–Cuma 09:00–18:00 (Europe/Istanbul)**; hafta sonları ve 18:00 sonrası gönderim hem n8n hem backend hem PostgreSQL seviyesinde engellenir.\n- Günlük kota: Tek gönderici hesabı (`info@bogazicisu.com`) için tüm şirket/kampanyalarda ortak **40/gün**, her gün **09:00 (Europe/Istanbul)** saatinde sıfırlanır.\n- Gönderim aralığı (240–480 sn rastgele) PostgreSQL `queue_runtime_state` üzerinden merkezi yönetilir; 18:00 dışına taşan aralık sonraki iş günü 09:00'a kaydırılır.\n- Backend `POST /api/internal/queue/dispatch-next` kaydı `FOR UPDATE SKIP LOCKED` ile rezerve eder, ret listesi + uygunluğu tekrar kontrol eder ve veritabanındaki `<uuid@bogazicisu.com>` `Message-ID` başlığını birebir koruyarak gönderir.\n- `Bogazici Internal API` credential: Header Auth, Name=`X-Internal-Token`, Value=`.env` içindeki `INTERNAL_API_TOKEN`.\n- **UYARI:** FAZ 6 pilot test onayı verilmeden `Active` YAPMAYIN.",
+        "height": 300,
+        "width": 680
+      },
+      "id": "c1d2e3f4-001b-4000-8000-0000000000aa",
+      "name": "Not aa",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        160,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "c1d2e3f4-001b-4000-8000-000000000001",
+      "name": "Her 1 Dakikada Tetikle",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        200,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Yalnızca Pazartesi–Cuma ve 09:00–18:00 (18:00 hariç, IANA Europe/Istanbul) arasında devam et.\n// NOT: Gönderim ARALIĞI (240–480 sn), 40/gün kotası ve mesai kilidi backend + PostgreSQL'de de merkezi uygulanır.\nconst parts = new Intl.DateTimeFormat('en-GB', {\n  timeZone: 'Europe/Istanbul', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false\n}).formatToParts(new Date());\nconst get = (t) => (parts.find(p => p.type === t) || {}).value;\nconst weekday = get('weekday');\nconst totalMinutes = Number(get('hour')) * 60 + Number(get('minute'));\nconst isWeekday = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].includes(weekday);\nconst isWorkingHours = totalMinutes >= 9 * 60 && totalMinutes < 18 * 60;\nif (!isWeekday || !isWorkingHours) {\n  return [];\n}\nreturn [{ json: { within_working_hours: true } }];"
+      },
+      "id": "c1d2e3f4-001b-4000-8000-000000000002",
+      "name": "Çalışma Saati Kontrolü (09:00-18:00)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://backend:8000/api/internal/queue/dispatch-next?worker_id=n8n-wf01b-{{ $execution.id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 90000
+        }
+      },
+      "id": "c1d2e3f4-001b-4000-8000-000000000003",
+      "name": "Backend Dispatch Çağrısı",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        700,
+        360
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "internal-api-bogazici",
+          "name": "Bogazici Internal API"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Her 1 Dakikada Tetikle": {
+      "main": [
+        [
+          {
+            "node": "Çalışma Saati Kontrolü (09:00-18:00)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Çalışma Saati Kontrolü (09:00-18:00)": {
+      "main": [
+        [
+          {
+            "node": "Backend Dispatch Çağrısı",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Istanbul",
+    "saveDataErrorExecution": "all"
+  },
+  "versionId": "01b-backend-dispatch-v2-faz5-10",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

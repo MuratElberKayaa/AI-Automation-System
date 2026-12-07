@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -7,6 +7,52 @@ from pydantic import BaseModel, ConfigDict, Field
 IysStatusType = Literal[
     "REGISTERED", "EXEMPT", "OPTED_OUT", "UNVERIFIED", "PENDING", "REJECTED"
 ]
+
+KvkkBasisType = Literal[
+    "EXPLICIT_CONSENT",
+    "LEGITIMATE_INTEREST_DOCUMENTED",
+    "CONTRACT_PRELIMINARY",
+    "PUBLIC_CORPORATE_CONTACT",
+    "UNSPECIFIED",
+]
+
+UserRoleType = Literal["ADMIN", "SALES", "VIEWER"]
+
+
+class LoginRequest(BaseModel):
+    """Kullanıcı giriş isteği."""
+
+    username: str = Field(..., min_length=2, max_length=100)
+    password: str = Field(..., min_length=4, max_length=200)
+
+
+class UserRead(BaseModel):
+    """Oturum açmış kullanıcı profili (parola bilgisi içermez)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    username: str
+    full_name: str
+    role: UserRoleType
+    is_active: bool
+
+
+class LoginResponse(BaseModel):
+    """Başarılı oturum açma yanıtı."""
+
+    user: UserRead
+    access_token: str
+    token_type: str = "bearer"
+    csrf_token: str
+    test_endpoints_enabled: bool = False
+
+
+class AuthMeResponse(BaseModel):
+    """Mevcut oturum durumu yanıtı."""
+
+    user: UserRead
+    test_endpoints_enabled: bool = False
 
 
 class CompanyRead(BaseModel):
@@ -25,7 +71,11 @@ class CompanyRead(BaseModel):
     data_source: str | None = None
     iys_status: str
     kvkk_legal_basis: str | None = None
+    kvkk_basis_type: str | None = None
+    etk_exemption_verified: bool = False
+    is_test: bool = False
     send_eligibility: bool
+    opted_out_at: datetime | None = None
     created_at: datetime
 
 
@@ -42,6 +92,7 @@ class CompanyImportResponse(BaseModel):
 
     added: int
     skipped_duplicate: int
+    skipped_suppressed: int = 0
     errors: list[CompanyImportError]
 
 
@@ -50,7 +101,39 @@ class CompanyEligibilityUpdate(BaseModel):
 
     iys_status: IysStatusType | None = None
     kvkk_legal_basis: str | None = None
+    kvkk_basis_type: KvkkBasisType | None = None
+    etk_exemption_verified: bool | None = None
+    is_test: bool | None = None
     send_eligibility: bool
+
+
+class SuppressRequest(BaseModel):
+    """Merkezi ret listesine ekleme isteği."""
+
+    reason: str = Field(default="MANUAL_OPT_OUT", min_length=2, max_length=100)
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+class SuppressResponse(BaseModel):
+    """Merkezi ret işlemi sonucu."""
+
+    suppressed_email: str
+    affected_companies: int
+    cancelled_emails: int
+
+
+class SuppressionEntryRead(BaseModel):
+    """Ret listesi kaydı."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    email_address: str
+    company_id: int | None = None
+    reason: str
+    source: str
+    notes: str | None = None
+    created_at: datetime
 
 
 class CampaignScheduleRequest(BaseModel):
@@ -84,6 +167,13 @@ class CampaignScheduleResponse(BaseModel):
     scheduled_emails: list[ScheduledEmailItem]
 
 
+class RecoverStaleResponse(BaseModel):
+    """Yarım kalmış PROCESSING kayıtlarının kurtarılma özeti."""
+
+    recovered_to_uncertain: int
+    stale_minutes: int
+
+
 class StatsResponse(BaseModel):
     """Sistem istatistikleri yanıt şeması."""
 
@@ -96,6 +186,13 @@ class StatsResponse(BaseModel):
     total_companies_count: int
     inbound_replies_count: int
     new_replies_count: int
+    suppressed_count: int = 0
+    uncertain_emails_count: int = 0
+    hourly_limit: int = 100
+    sent_last_hour: int = 0
+    five_min_limit: int = 10
+    sent_last_5_min: int = 0
+    one_min_identical_limit: int = 20
 
 
 SalesStatusType = Literal[
@@ -118,6 +215,7 @@ class ReplyCompanyInfo(BaseModel):
     target_service: str | None = None
     email_address: str
     iys_status: str
+    send_eligibility: bool = False
 
 
 class ReplyOutboundInfo(BaseModel):
@@ -143,6 +241,10 @@ class ManualResponseRead(BaseModel):
     response_subject: str
     response_body: str
     sent_message_id: str | None = None
+    delivery_mode: str = "REAL_SMTP"
+    status: str = "SENT"
+    error_code: str | None = None
+    error_log: str | None = None
     sent_at: datetime
 
 
@@ -162,6 +264,7 @@ class InboundReplyDetail(BaseModel):
     classification: str | None = None
     sales_status: str
     assigned_to: str | None = None
+    is_test: bool = False
     received_at: datetime
     company: ReplyCompanyInfo | None = None
     outbound_email: ReplyOutboundInfo | None = None
@@ -181,6 +284,7 @@ class ReplyRespondResponse(BaseModel):
 
     manual_response: ManualResponseRead
     sales_status: str
+    delivery_status: str = "SENT"
     dry_run: bool
     message: str
 
@@ -192,7 +296,7 @@ class ReplyStatusUpdate(BaseModel):
 
 
 class SimulateInboundRequest(BaseModel):
-    """Test amaçlı gelen müşteri yanıtı simülasyon isteği."""
+    """Test amaçlı gelen müşteri yanıtı simülasyon isteği (yalnızca test modu)."""
 
     outbound_email_id: int | None = None
     company_id: int | None = None
@@ -202,3 +306,19 @@ class SimulateInboundRequest(BaseModel):
         default="Merhaba, tesisimiz için su arıtma sistemi fiyat teklifi ve keşif talep ediyoruz."
     )
     classification: str = Field(default="TEKLIF_TALEBI")
+
+
+class AuditLogRead(BaseModel):
+    """Denetim kaydı okuma şeması."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    actor_username: str
+    actor_role: str | None = None
+    action: str
+    resource_type: str
+    resource_id: str | None = None
+    ip_address: str | None = None
+    details: dict[str, Any] | None = None
+    created_at: datetime

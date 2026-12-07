@@ -1,0 +1,62 @@
+{
+  "name": "03 - Workflow Hata Kaydedici (Boğaziçi Su Arıtım)",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "d1e2f3a4-0003-4000-8000-000000000001",
+      "name": "Hata Tetikleyici",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_logs (actor_username, actor_role, action, resource_type, resource_id, details)\nVALUES ('n8n', 'SYSTEM', 'N8N_WORKFLOW_ERROR', 'n8n_workflow', $1, $2::jsonb);",
+        "options": {
+          "queryReplacement": "={{ [String(($json.workflow && $json.workflow.name) || 'unknown').slice(0, 100), JSON.stringify({ execution_id: $json.execution && $json.execution.id, last_node: $json.execution && $json.execution.lastNodeExecuted, message: String(($json.execution && $json.execution.error && $json.execution.error.message) || '').slice(0, 1000) })] }}"
+        }
+      },
+      "id": "d1e2f3a4-0003-4000-8000-000000000002",
+      "name": "Hatayı audit_logs Tablosuna Yaz",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        440,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-bogazici",
+          "name": "Bogazici PostgreSQL"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Hata Tetikleyici": {
+      "main": [
+        [
+          {
+            "node": "Hatayı audit_logs Tablosuna Yaz",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Istanbul"
+  },
+  "versionId": "03-error-logger-v1-faz5",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

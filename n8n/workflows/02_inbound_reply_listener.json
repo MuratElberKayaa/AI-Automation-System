@@ -3,16 +3,34 @@
   "nodes": [
     {
       "parameters": {
+        "content": "## FAZ 5 Notları\n- Kayıt `ingest_inbound_reply()` SQL fonksiyonu ile **tek transaction** içinde yapılır.\n- `external_message_id` / `dedup_hash` ile tekrarlanan IMAP yanıtları **tek kayıt** olur.\n- Eşleştirme: Message-ID (In-Reply-To/References) > birebir adres > alan adı.\n- `OLUMSUZ` => merkezi ret listesi + bekleyen QUEUED iptali + audit log.\n- Müşteriye otomatik yanıt GÖNDERİLMEZ (Human-in-the-Loop).",
+        "height": 220,
+        "width": 640
+      },
+      "id": "b1c2d3e4-0002-4000-8000-0000000000aa",
+      "name": "Not aa",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        160,
+        20
+      ]
+    },
+    {
+      "parameters": {
         "mailbox": "INBOX",
         "postProcessAction": "read",
-        "format": "simple",
+        "format": "resolved",
         "options": {}
       },
       "id": "b1c2d3e4-0002-4000-8000-000000000001",
       "name": "IMAP Gelen Kutusu Dinleyici",
       "type": "n8n-nodes-base.emailReadImap",
       "typeVersion": 2,
-      "position": [200, 300],
+      "position": [
+        200,
+        300
+      ],
       "credentials": {
         "imap": {
           "id": "imap-bogazici",
@@ -22,112 +40,40 @@
     },
     {
       "parameters": {
-        "jsCode": "const item = $input.item.json;\n\n// 1. Gönderen e-posta adresini çıkar ve normalize et\nlet rawFrom = '';\nif (typeof item.from === 'string') {\n  rawFrom = item.from;\n} else if (item.from && Array.isArray(item.from.value) && item.from.value[0]) {\n  rawFrom = item.from.value[0].address || '';\n} else if (item.from && item.from.text) {\n  rawFrom = item.from.text;\n}\nconst emailMatch = rawFrom.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}/);\nconst senderEmail = emailMatch ? emailMatch[0].toLowerCase() : rawFrom.trim().toLowerCase();\nconst senderDomain = senderEmail.includes('@') ? senderEmail.split('@')[1] : '';\n\n// 2. In-Reply-To ve References başlıklarını <...> formatında normalize et\nconst headers = item.headers || {};\nconst rawInReplyTo = String(item.inReplyTo || headers['in-reply-to'] || '').trim();\nconst rawReferences = String(item.references || headers['references'] || '').trim();\n\nfunction extractMessageIds(str) {\n  if (!str) return [];\n  const bracketed = str.match(/<[^>]+>/g);\n  if (bracketed && bracketed.length > 0) {\n    return bracketed.map(s => s.trim());\n  }\n  return str\n    .split(/\\s+/)\n    .map(s => s.trim())\n    .filter(Boolean)\n    .map(s => (s.startsWith('<') && s.endsWith('>') ? s : `<${s}>`));\n}\n\nconst inReplyToIds = extractMessageIds(rawInReplyTo);\nconst referenceIds = extractMessageIds(rawReferences);\nconst candidateMessageIds = Array.from(new Set([...inReplyToIds, ...referenceIds]));\nconst normalizedInReplyTo = inReplyToIds.length > 0 ? inReplyToIds[0] : (rawInReplyTo || null);\nconst normalizedReferences = referenceIds.length > 0 ? referenceIds.join(' ') : (rawReferences || null);\n\n// 3. Konu ve gövde metnini hazırla\nconst subject = String(item.subject || '').trim();\nconst bodyText = String(item.text || item.textPlain || item.html || '').trim();\nconst combinedText = `${subject} ${bodyText}`.toLocaleLowerCase('tr-TR');\n\n// 4. Kural tabanlı ön sınıflandırma\nlet classification = 'ILGILENIYOR';\n\nconst offerKeywords = ['teklif', 'fiyat', 'keşif', 'numune', 'kapasite', 'şartname'];\nconst redirectKeywords = ['yönlendir', 'satın alma', 'ilgili birim', 'iletişime geçin'];\nconst negativeKeywords = ['istemiyoruz', 'listeden çıkar', 'ilgilenmiyoruz', 'red', 'iptal'];\nconst autoReplyKeywords = ['out of office', 'otomatik yanıt', 'automatic reply', 'izindeyim'];\n\nif (negativeKeywords.some(k => combinedText.includes(k))) {\n  classification = 'OLUMSUZ';\n} else if (autoReplyKeywords.some(k => combinedText.includes(k))) {\n  classification = 'OTO_YANIT';\n} else if (offerKeywords.some(k => combinedText.includes(k))) {\n  classification = 'TEKLIF_TALEBI';\n} else if (redirectKeywords.some(k => combinedText.includes(k))) {\n  classification = 'YONLENDIRDI';\n}\n\nreturn [\n  {\n    json: {\n      sender_email: senderEmail,\n      sender_domain: senderDomain,\n      subject,\n      body_text: bodyText,\n      in_reply_to: normalizedInReplyTo,\n      references_header: normalizedReferences,\n      candidate_message_ids: candidateMessageIds,\n      classification\n    }\n  }\n];"
+        "jsCode": "// FAZ 5: Tüm öğeleri işler (runOnceForAllItems), 'resolved' IMAP formatını ve geriye dönük alanları destekler.\nconst OWN_ADDRESSES = ['info@bogazicisu.com'];\nconst BOUNCE_SENDERS = /^(mailer-daemon|postmaster|no-?reply|bounce)/i;\n\nfunction extractMessageIds(value) {\n  if (!value) return [];\n  const str = Array.isArray(value) ? value.join(' ') : String(value);\n  const bracketed = str.match(/<[^<>\\s]+>/g);\n  if (bracketed && bracketed.length > 0) return bracketed.map(s => s.trim());\n  return str.split(/\\s+/).map(s => s.trim()).filter(Boolean).map(s => (s.startsWith('<') ? s : `<${s}>`));\n}\n\nfunction headerValue(item, name) {\n  const h = item.headers;\n  if (!h) return '';\n  if (typeof h.get === 'function') return String(h.get(name) || '');\n  if (Array.isArray(h)) {\n    const found = h.find(x => String(x.key || x.name || '').toLowerCase() === name);\n    return found ? String(found.value || found.line || '') : '';\n  }\n  return String(h[name] || '');\n}\n\nfunction hasKeyword(text, keywords) {\n  return keywords.some(k => {\n    const escaped = k.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');\n    return new RegExp(`(^|[^\\\\p{L}])${escaped}([^\\\\p{L}]|$)`, 'iu').test(text);\n  });\n}\n\nconst results = [];\nfor (const input of $input.all()) {\n  const item = input.json || {};\n\n  let rawFrom = '';\n  if (item.from && Array.isArray(item.from.value) && item.from.value[0]) rawFrom = item.from.value[0].address || '';\n  else if (item.from && item.from.text) rawFrom = item.from.text;\n  else if (typeof item.from === 'string') rawFrom = item.from;\n  const m = String(rawFrom).match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}/);\n  const senderEmail = m ? m[0].toLowerCase() : '';\n  if (!senderEmail || OWN_ADDRESSES.includes(senderEmail)) continue; // kendi gönderilerimizi atla\n\n  const meta = item.metadata || {};\n  const externalMessageId = (extractMessageIds(item.messageId || meta['message-id'] || headerValue(item, 'message-id'))[0]) || null;\n  const inReplyToIds = extractMessageIds(item.inReplyTo || meta['in-reply-to'] || headerValue(item, 'in-reply-to'));\n  const referenceIds = extractMessageIds(item.references || meta['references'] || headerValue(item, 'references'));\n  const candidateIds = Array.from(new Set([...inReplyToIds, ...referenceIds]));\n\n  const subject = String(item.subject || '').trim().slice(0, 1000);\n  const bodyText = String(item.text || item.textPlain || '').trim().slice(0, 20000)\n    || String(item.html || item.textHtml || '').replace(/<[^>]*>/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, 20000);\n  const combined = `${subject} ${bodyText}`.toLocaleLowerCase('tr-TR');\n\n  const autoSubmitted = headerValue(item, 'auto-submitted').toLowerCase();\n  const isAutoHeader = autoSubmitted && autoSubmitted !== 'no';\n\n  const negativeKeywords = ['istemiyoruz', 'listeden çıkar', 'listenizden çıkar', 'listeden çıkarın', 'ilgilenmiyoruz',\n    'e-posta göndermeyin', 'mail göndermeyin', 'mail atmayın', 'rahatsız etmeyin', 'abonelikten çık',\n    'reddediyoruz', 'unsubscribe', 'remove me', 'not interested'];\n  const autoReplyKeywords = ['out of office', 'otomatik yanıt', 'automatic reply', 'auto-reply', 'izindeyim', 'ofis dışında'];\n  const offerKeywords = ['teklif', 'fiyat', 'keşif', 'numune', 'kapasite', 'şartname'];\n  const redirectKeywords = ['yönlendir', 'satın alma', 'satınalma', 'ilgili birim', 'iletişime geçin'];\n\n  let classification = 'ILGILENIYOR';\n  if (BOUNCE_SENDERS.test(senderEmail) || isAutoHeader || hasKeyword(combined, autoReplyKeywords)) classification = 'OTO_YANIT';\n  else if (hasKeyword(combined, negativeKeywords)) classification = 'OLUMSUZ';\n  else if (hasKeyword(combined, offerKeywords)) classification = 'TEKLIF_TALEBI';\n  else if (hasKeyword(combined, redirectKeywords)) classification = 'YONLENDIRDI';\n\n  results.push({\n    json: {\n      sender_email: senderEmail,\n      subject,\n      body_text: bodyText,\n      in_reply_to: inReplyToIds[0] || null,\n      references_header: referenceIds.length ? referenceIds.join(' ') : null,\n      candidate_message_ids: candidateIds.join(' '),\n      external_message_id: externalMessageId,\n      imap_uid: item.uid ? String(item.uid) : (meta.uid ? String(meta.uid) : null),\n      classification,\n    },\n  });\n}\nreturn results;"
       },
       "id": "b1c2d3e4-0002-4000-8000-000000000002",
       "name": "Başlıkları Normalize Et ve Sınıflandır",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [440, 300]
+      "position": [
+        440,
+        300
+      ]
     },
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "WITH thread_match AS (\n  SELECT oe.id AS outbound_email_id, oe.company_id\n  FROM outbound_emails oe\n  WHERE oe.message_id = ANY($1::text[])\n  ORDER BY oe.id DESC\n  LIMIT 1\n),\ncompany_match AS (\n  SELECT NULL::int AS outbound_email_id, c.id AS company_id\n  FROM companies c\n  WHERE LOWER(c.email_address) = LOWER($2)\n     OR ($3 <> '' AND LOWER(SPLIT_PART(c.email_address, '@', 2)) = LOWER($3))\n  ORDER BY (LOWER(c.email_address) = LOWER($2)) DESC, c.id ASC\n  LIMIT 1\n)\nSELECT outbound_email_id, company_id\nFROM (\n  SELECT outbound_email_id, company_id, 1 AS prio FROM thread_match\n  UNION ALL\n  SELECT outbound_email_id, company_id, 2 AS prio FROM company_match\n) matched\nORDER BY prio ASC\nLIMIT 1;",
+        "query": "SELECT * FROM ingest_inbound_reply($1, $2, $3, $4, $5, string_to_array(NULLIF($6, ''), ' '), $7, $8, $9);",
         "options": {
-          "queryReplacement": "={{ [$json.candidate_message_ids, $json.sender_email, $json.sender_domain] }}"
+          "queryReplacement": "={{ [$json.sender_email, $json.subject, $json.body_text, $json.in_reply_to, $json.references_header, $json.candidate_message_ids, $json.external_message_id, $json.imap_uid, $json.classification] }}"
         }
       },
       "id": "b1c2d3e4-0002-4000-8000-000000000003",
-      "name": "Thread ve Firma Eşleştir",
+      "name": "Yanıtı Kaydet (Dedup + Thread + Ret)",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [680, 300],
+      "position": [
+        700,
+        300
+      ],
       "credentials": {
         "postgres": {
           "id": "postgres-bogazici",
           "name": "Bogazici PostgreSQL"
         }
-      }
-    },
-    {
-      "parameters": {
-        "operation": "executeQuery",
-        "query": "INSERT INTO inbound_replies (\n  company_id,\n  outbound_email_id,\n  sender_email,\n  subject,\n  body_text,\n  in_reply_to,\n  references_header,\n  classification,\n  sales_status\n) VALUES (\n  $1, $2, $3, $4, $5, $6, $7, $8, 'WAITING_MANUAL_REPLY'\n)\nRETURNING id, company_id, outbound_email_id, classification, sales_status;",
-        "options": {
-          "queryReplacement": "={{ [$json.company_id, $json.outbound_email_id, $('Başlıkları Normalize Et ve Sınıflandır').item.json.sender_email, $('Başlıkları Normalize Et ve Sınıflandır').item.json.subject, $('Başlıkları Normalize Et ve Sınıflandır').item.json.body_text, $('Başlıkları Normalize Et ve Sınıflandır').item.json.in_reply_to, $('Başlıkları Normalize Et ve Sınıflandır').item.json.references_header, $('Başlıkları Normalize Et ve Sınıflandır').item.json.classification] }}"
-        }
       },
-      "id": "b1c2d3e4-0002-4000-8000-000000000004",
-      "name": "Yanıtı Kaydet (inbound_replies)",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.5,
-      "position": [920, 300],
-      "credentials": {
-        "postgres": {
-          "id": "postgres-bogazici",
-          "name": "Bogazici PostgreSQL"
-        }
-      }
-    },
-    {
-      "parameters": {
-        "conditions": {
-          "options": {
-            "caseSensitive": true,
-            "leftValue": "",
-            "typeValidation": "strict",
-            "version": 2
-          },
-          "conditions": [
-            {
-              "id": "cond-negative-reply",
-              "leftValue": "={{ $json.classification }}",
-              "rightValue": "OLUMSUZ",
-              "operator": {
-                "type": "string",
-                "operation": "equals"
-              }
-            },
-            {
-              "id": "cond-has-company",
-              "leftValue": "={{ $json.company_id }}",
-              "rightValue": "",
-              "operator": {
-                "type": "number",
-                "operation": "exists"
-              }
-            }
-          ],
-          "combinator": "and"
-        },
-        "options": {}
-      },
-      "id": "b1c2d3e4-0002-4000-8000-000000000005",
-      "name": "Olumsuz Yanıt mı?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2.2,
-      "position": [1160, 300]
-    },
-    {
-      "parameters": {
-        "operation": "executeQuery",
-        "query": "UPDATE companies\nSET send_eligibility = FALSE,\n    iys_status = 'REJECTED'\nWHERE id = $1;",
-        "options": {
-          "queryReplacement": "={{ [$json.company_id] }}"
-        }
-      },
-      "id": "b1c2d3e4-0002-4000-8000-000000000006",
-      "name": "Ret Kilidi Uygula (companies)",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.5,
-      "position": [1400, 220],
-      "credentials": {
-        "postgres": {
-          "id": "postgres-bogazici",
-          "name": "Bogazici PostgreSQL"
-        }
-      }
+      "onError": "continueRegularOutput"
     }
   ],
   "connections": {
@@ -146,54 +92,21 @@
       "main": [
         [
           {
-            "node": "Thread ve Firma Eşleştir",
+            "node": "Yanıtı Kaydet (Dedup + Thread + Ret)",
             "type": "main",
             "index": 0
           }
         ]
-      ]
-    },
-    "Thread ve Firma Eşleştir": {
-      "main": [
-        [
-          {
-            "node": "Yanıtı Kaydet (inbound_replies)",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Yanıtı Kaydet (inbound_replies)": {
-      "main": [
-        [
-          {
-            "node": "Olumsuz Yanıt mı?",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Olumsuz Yanıt mı?": {
-      "main": [
-        [
-          {
-            "node": "Ret Kilidi Uygula (companies)",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        []
       ]
     }
   },
   "active": false,
   "settings": {
     "executionOrder": "v1",
-    "timezone": "Europe/Istanbul"
+    "timezone": "Europe/Istanbul",
+    "saveDataErrorExecution": "all"
   },
-  "versionId": "02-inbound-reply-listener-v1",
+  "versionId": "02-inbound-reply-listener-v2-faz5",
   "meta": {
     "templateCredsSetupCompleted": false
   },

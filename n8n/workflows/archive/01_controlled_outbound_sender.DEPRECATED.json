@@ -1,0 +1,28 @@
+{
+  "name": "ARCHIVE - 01 Eski Doğrudan SMTP Gönderici (DEVRE DIŞI - Yalnızca Referans)",
+  "archived_reason": "FAZ 5.10: Tek yetkili gönderim yolu 01b_backend_dispatch_sender.json olarak belirlenmiştir. n8n yerleşik SMTP düğümü özel Message-ID başlığını desteklemediği ve çift gönderim yolu oluşturduğu için bu iş akışı kalıcı olarak devre dışı bırakılmıştır.",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## ARŞİV / DEVRE DIŞI\nBu dosya yalnızca tarihsel referans amaçlıdır. Hiçbir tetikleyici veya SMTP düğümü içermez. Tek yetkili gönderim yolu: `01b_backend_dispatch_sender.json`.",
+        "height": 180,
+        "width": 560
+      },
+      "id": "a1b2c3d4-arch-4000-8000-000000000001",
+      "name": "Arşiv Notu",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        140
+      ]
+    }
+  ],
+  "connections": {},
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Istanbul"
+  },
+  "versionId": "01-archived-faz5-10"
+}

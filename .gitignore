@@ -1,10 +1,35 @@
-﻿.env
+# Ortam ve gizli bilgi dosyaları
+.env
+.env.*
+!.env.example
+
+# Python
 __pycache__/
 *.py[cod]
 *.class
 .venv/
 venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Sistem ve IDE
 .DS_Store
 Thumbs.db
+
+# Veritabanı veri ve yedek dizinleri (hassas veri içerir)
 n8n/data/
 postgres_data/
+backups/
+*.sql.gz
+*.dump
+*.bak
+
+# Loglar, anahtarlar ve geçici dosyalar
+logs/
+*.log
+*.key
+*.pem
+*.p12
+*.tmp
+*.swp
