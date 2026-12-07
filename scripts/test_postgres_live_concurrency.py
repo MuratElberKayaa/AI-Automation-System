@@ -37,24 +37,35 @@ def _ist(y: int, m: int, d: int, hh: int, mm: int = 0) -> datetime:
 
 def _proc_reserve_manual(args: tuple) -> dict:
     """Ayrı bir OS process içinde PostgreSQL reserve_manual_response_slot çağırır."""
-    dsn, reply_id, msg_id, ref_iso, barrier_info = args
+    dsn, reply_id, msg_id, ref_iso, extra = args
+    extra = extra or {}
+    subject = extra.get("subject", "Teklif Yanıtı")
+    body = extra.get("body", "Eşzamanlı test gövdesi")
+    content_hash = extra.get("content_hash")
+    tpl_fp = extra.get("template_fingerprint")
+    one_min_limit = extra.get("one_min_identical_limit", 20)
 
     async def _run() -> dict:
         conn = await asyncpg.connect(dsn)
         try:
+            pg_pid = await conn.fetchval("SELECT pg_backend_pid()")
             row = await conn.fetchrow(
                 "SELECT reserved, manual_response_id, reject_code, used_quota_after "
                 "FROM reserve_manual_response_slot("
-                "$1, $2, $3, $4, $5, 'info@bogazicisu.com', 'REAL_SMTP', 40, 120, $6)",
+                "$1, $2, $3, $4, $5, 'info@bogazicisu.com', 'REAL_SMTP', 40, 120, $6, $7, $8, 100, 10, $9)",
                 reply_id,
                 f"Worker-{os.getpid()}",
-                "Teklif Yanıtı",
-                "Eşzamanlı test gövdesi",
+                subject,
+                body,
                 msg_id,
                 datetime.fromisoformat(ref_iso),
+                content_hash,
+                tpl_fp,
+                one_min_limit,
             )
             return {
-                "pid": os.getpid(),
+                "os_pid": os.getpid(),
+                "pg_backend_pid": pg_pid,
                 "reserved": bool(row["reserved"]),
                 "id": row["manual_response_id"],
                 "reject_code": row["reject_code"],
@@ -74,40 +85,22 @@ def _proc_claim_campaign_at_ref(args: tuple) -> dict:
     async def _run() -> dict:
         conn = await asyncpg.connect(dsn)
         try:
+            pg_pid = await conn.fetchval("SELECT pg_backend_pid()")
             async with conn.transaction():
-                # 003 ile birebir aynı PostgreSQL kilidi ve 09:00 kota sorgusu
-                state = await conn.fetchrow("SELECT * FROM queue_runtime_state WHERE id = 1 FOR UPDATE")
-                win = await conn.fetchrow("SELECT * FROM get_istanbul_quota_window($1)", ref_dt)
-                p_start, p_end = win["period_start"], win["period_end"]
-
-                used_out = await conn.fetchval(
-                    """
-                    SELECT COUNT(*)::int FROM outbound_emails oe
-                    WHERE LOWER(BTRIM(oe.sender_account)) = 'info@bogazicisu.com'
-                      AND oe.delivery_mode = 'REAL_SMTP'
-                      AND (
-                        (oe.status = 'SENT' AND oe.sent_at >= $1 AND oe.sent_at < $2)
-                        OR (oe.status IN ('PROCESSING', 'UNCERTAIN') AND oe.processing_started_at >= $1 AND oe.processing_started_at < $2)
-                      )
-                    """,
-                    p_start,
-                    p_end,
+                # 004 ile birebir aynı PostgreSQL kilidi ve çoklu-pencere kota fonksiyonu
+                await conn.fetchrow("SELECT * FROM queue_runtime_state WHERE id = 1 FOR UPDATE")
+                ev = await conn.fetchrow(
+                    "SELECT allowed, reject_code FROM evaluate_sender_rate_limits("
+                    "'info@bogazicisu.com', $1, NULL, NULL, 40, 100, 10, 20)",
+                    ref_dt,
                 )
-                used_man = await conn.fetchval(
-                    """
-                    SELECT COUNT(*)::int FROM manual_responses mr
-                    WHERE LOWER(BTRIM(mr.sender_account)) = 'info@bogazicisu.com'
-                      AND mr.delivery_mode = 'REAL_SMTP'
-                      AND (
-                        (mr.status = 'SENT' AND mr.sent_at >= $1 AND mr.sent_at < $2)
-                        OR (mr.status IN ('PROCESSING', 'UNCERTAIN') AND COALESCE(mr.processing_started_at, mr.sent_at) >= $1 AND COALESCE(mr.processing_started_at, mr.sent_at) < $2)
-                      )
-                    """,
-                    p_start,
-                    p_end,
-                )
-                if (used_out + used_man) >= 40:
-                    return {"pid": os.getpid(), "claimed_id": None, "reason": "DAILY_QUOTA_EXCEEDED"}
+                if not ev["allowed"]:
+                    return {
+                        "os_pid": os.getpid(),
+                        "pg_backend_pid": pg_pid,
+                        "claimed_id": None,
+                        "reason": ev["reject_code"],
+                    }
 
                 row = await conn.fetchrow(
                     """
@@ -121,7 +114,12 @@ def _proc_claim_campaign_at_ref(args: tuple) -> dict:
                     """
                 )
                 if row is None:
-                    return {"pid": os.getpid(), "claimed_id": None, "reason": "NO_CANDIDATE"}
+                    return {
+                        "os_pid": os.getpid(),
+                        "pg_backend_pid": pg_pid,
+                        "claimed_id": None,
+                        "reason": "NO_CANDIDATE",
+                    }
 
                 await conn.execute(
                     "UPDATE outbound_emails SET status='PROCESSING', processing_started_at=$1, worker_id=$2, attempt_count=attempt_count+1 WHERE id=$3",
@@ -129,7 +127,12 @@ def _proc_claim_campaign_at_ref(args: tuple) -> dict:
                     worker_id,
                     row["id"],
                 )
-                return {"pid": os.getpid(), "claimed_id": row["id"], "reason": None}
+                return {
+                    "os_pid": os.getpid(),
+                    "pg_backend_pid": pg_pid,
+                    "claimed_id": row["id"],
+                    "reason": None,
+                }
         finally:
             await conn.close()
 
@@ -431,8 +434,19 @@ async def run_all_pg_tests() -> dict:
                 "results": r5m,
             }
 
-            # SENARYO 8 (FAZ 5.15): Saatlik 100 sınırı (09:00 sıfırlama köprüsüyle günlük<40 iken 101. engeli)
+            # SENARYO 8 (FAZ 5.15): 2 ayrı OS process ile 60 dakikalık 100 sınırı yarışı
+            # (08:30-08:55 arası 65 + 09:05-09:18 arası 34 = 99/100 saatlik, 34/40 günlük, 0/10 5dk -> max 1 kazanan!)
             ref_thu = _ist(2026, 12, 10, 9, 26)
+            reply5_id = await conn.fetchval(
+                "INSERT INTO inbound_replies (company_id, sender_email, subject, body_text, classification, sales_status) "
+                "VALUES ($1, 'info@pgtest-ornek.com', 'Teklif 5', 'Bilgi', 'TEKLIF_TALEBI', 'WAITING_MANUAL_REPLY') RETURNING id",
+                comp_id,
+            )
+            reply6_id = await conn.fetchval(
+                "INSERT INTO inbound_replies (company_id, sender_email, subject, body_text, classification, sales_status) "
+                "VALUES ($1, 'info@pgtest-ornek.com', 'Teklif 6', 'Bilgi', 'TEKLIF_TALEBI', 'WAITING_MANUAL_REPLY') RETURNING id",
+                comp_id,
+            )
             for i in range(65):
                 await conn.execute(
                     """
@@ -446,7 +460,7 @@ async def run_all_pg_tests() -> dict:
                     f"<pg-hr-prev-{i}@bogazicisu.com>",
                     _ist(2026, 12, 10, 8, 30) + timedelta(seconds=i * 20),
                 )
-            for j in range(35):
+            for j in range(34):
                 await conn.execute(
                     """
                     INSERT INTO outbound_emails (company_id, subject, body_rendered, message_id,
@@ -459,22 +473,47 @@ async def run_all_pg_tests() -> dict:
                     f"<pg-hr-curr-{j}@bogazicisu.com>",
                     _ist(2026, 12, 10, 9, 5) + timedelta(seconds=j * 20),
                 )
-            hr_eval = await conn.fetchrow(
+            with ctx.Pool(2) as pool:
+                r_hr = pool.map(
+                    _proc_reserve_manual,
+                    [
+                        (test_dsn, reply5_id, "<pg-hr-100-a@bogazicisu.com>", ref_thu.isoformat(), {"subject": "Hr100 A", "body": "Body 100 A"}),
+                        (test_dsn, reply6_id, "<pg-hr-100-b@bogazicisu.com>", ref_thu.isoformat(), {"subject": "Hr100 B", "body": "Body 100 B"}),
+                    ],
+                )
+            r_hr_ok = [r for r in r_hr if r["reserved"]]
+            r_hr_rej = [r for r in r_hr if not r["reserved"]]
+            assert len(r_hr_ok) == 1 and len(r_hr_rej) == 1 and r_hr_rej[0]["reject_code"] == "HOURLY_QUOTA_EXCEEDED", r_hr
+            assert r_hr[0]["os_pid"] != r_hr[1]["os_pid"], r_hr
+            hr_eval_after = await conn.fetchrow(
                 "SELECT allowed, reject_code, daily_used, hourly_used, five_min_used "
                 "FROM evaluate_sender_rate_limits('info@bogazicisu.com', $1, NULL, NULL, 40, 100, 10, 20)",
                 ref_thu,
             )
-            assert (not hr_eval["allowed"]) and hr_eval["reject_code"] == "HOURLY_QUOTA_EXCEEDED", dict(hr_eval)
-            assert hr_eval["daily_used"] == 35 and hr_eval["hourly_used"] == 100
-            results["scenarios"]["08_hourly_100_limit_postgres"] = {
+            assert (not hr_eval_after["allowed"]) and hr_eval_after["reject_code"] == "HOURLY_QUOTA_EXCEEDED"
+            assert hr_eval_after["daily_used"] == 35 and hr_eval_after["hourly_used"] == 100
+            results["scenarios"]["08_hourly_100_limit_multiprocess_postgres"] = {
                 "status": "PASS",
-                "eval": dict(hr_eval),
+                "results": r_hr,
+                "eval_after": dict(hr_eval_after),
             }
 
-            # SENARYO 9 (FAZ 5.15): 1 dk aynı konu+içerik / şablon parmak izi engeli
+            # SENARYO 9 (FAZ 5.15): 60 saniyede aynı konu/içerik/şablon parmak izi koruması
+            # (a) 2 ayrı OS process ile eşzamanlı parmak izi yarışı (IDENTICAL_CONTENT_RATE_EXCEEDED)
+            # (b) 20 özdeş gönderimde 21. isteğin kesin engellenmesi (one_min_identical_used=20)
             ref_fri = _ist(2026, 12, 11, 10, 0)
+            reply7_id = await conn.fetchval(
+                "INSERT INTO inbound_replies (company_id, sender_email, subject, body_text, classification, sales_status) "
+                "VALUES ($1, 'info@pgtest-ornek.com', 'Teklif 7', 'Bilgi', 'TEKLIF_TALEBI', 'WAITING_MANUAL_REPLY') RETURNING id",
+                comp_id,
+            )
+            reply8_id = await conn.fetchval(
+                "INSERT INTO inbound_replies (company_id, sender_email, subject, body_text, classification, sales_status) "
+                "VALUES ($1, 'info@pgtest-ornek.com', 'Teklif 8', 'Bilgi', 'TEKLIF_TALEBI', 'WAITING_MANUAL_REPLY') RETURNING id",
+                comp_id,
+            )
             tpl_fp = "tpl-fingerprint-faz515-test-hash"
-            for i in range(4):
+            for i in range(3):
                 await conn.execute(
                     """
                     INSERT INTO outbound_emails (company_id, subject, body_rendered, message_id,
@@ -488,16 +527,57 @@ async def run_all_pg_tests() -> dict:
                     ref_fri - timedelta(seconds=20),
                     tpl_fp,
                 )
-            dup_eval = await conn.fetchrow(
-                "SELECT allowed, reject_code, one_min_identical_used "
-                "FROM evaluate_sender_rate_limits('info@bogazicisu.com', $1, 'other-hash', $2, 40, 100, 10, 4)",
-                ref_fri,
-                tpl_fp,
+            with ctx.Pool(2) as pool:
+                r_dup = pool.map(
+                    _proc_reserve_manual,
+                    [
+                        (
+                            test_dsn,
+                            reply7_id,
+                            "<pg-dup-race-a@bogazicisu.com>",
+                            ref_fri.isoformat(),
+                            {"subject": "Firma A | Teklif", "body": "Merhaba Firma A", "template_fingerprint": tpl_fp, "one_min_identical_limit": 4},
+                        ),
+                        (
+                            test_dsn,
+                            reply8_id,
+                            "<pg-dup-race-b@bogazicisu.com>",
+                            ref_fri.isoformat(),
+                            {"subject": "Firma B | Teklif", "body": "Merhaba Firma B", "template_fingerprint": tpl_fp, "one_min_identical_limit": 4},
+                        ),
+                    ],
+                )
+            r_dup_ok = [r for r in r_dup if r["reserved"]]
+            r_dup_rej = [r for r in r_dup if not r["reserved"]]
+            assert len(r_dup_ok) == 1 and len(r_dup_rej) == 1 and r_dup_rej[0]["reject_code"] == "IDENTICAL_CONTENT_RATE_EXCEEDED", r_dup
+            assert r_dup[0]["os_pid"] != r_dup[1]["os_pid"], r_dup
+
+            # 20 özdeş içerik sınır doğrulaması (takip eden Pazartesi 10:00)
+            ref_mon2 = _ist(2026, 12, 14, 10, 0)
+            fp_20 = "tpl-fingerprint-20-cap-check"
+            for i in range(20):
+                await conn.execute(
+                    """
+                    INSERT INTO outbound_emails (company_id, subject, body_rendered, message_id,
+                                                 sender_account, delivery_mode, status, sent_at, is_test, template_fingerprint)
+                    VALUES ($1, 'Aynı Konu 20', 'Aynı İçerik 20', $2, 'info@bogazicisu.com', 'REAL_SMTP', 'SENT', $3, FALSE, $4)
+                    """,
+                    comp_id,
+                    f"<pg-dup20-{i}@bogazicisu.com>",
+                    ref_mon2 - timedelta(seconds=15),
+                    fp_20,
+                )
+            dup20_eval = await conn.fetchrow(
+                "SELECT allowed, reject_code, five_min_used, one_min_identical_used "
+                "FROM evaluate_sender_rate_limits('info@bogazicisu.com', $1, NULL, $2, 40, 100, 10, 20)",
+                ref_mon2,
+                fp_20,
             )
-            assert (not dup_eval["allowed"]) and dup_eval["reject_code"] == "IDENTICAL_CONTENT_RATE_EXCEEDED", dict(dup_eval)
+            assert (not dup20_eval["allowed"]) and dup20_eval["one_min_identical_used"] == 20, dict(dup20_eval)
             results["scenarios"]["09_one_min_identical_content_template_guard_postgres"] = {
                 "status": "PASS",
-                "eval": dict(dup_eval),
+                "multiprocess_race": r_dup,
+                "cap_20_eval": dict(dup20_eval),
             }
 
         finally:
