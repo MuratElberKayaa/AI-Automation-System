@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Boğaziçi Su Arıtım PostgreSQL Otomatik ve Güvenli Yedekleme Scripti (FAZ 5.7).
 .DESCRIPTION
@@ -56,7 +56,7 @@ Write-Host "[BİLGİ] PostgreSQL yedeği alınıyor ($DbName)..."
 # Konteyner içinde gzip ile sıkıştırıp ikili akış olarak dosyaya yaz
 $ProcessInfo = New-Object System.Diagnostics.ProcessStartInfo
 $ProcessInfo.FileName = "docker"
-$ProcessInfo.Arguments = "exec $ContainerName sh -c `"pg_dump -U '$DbUser' -d '$DbName' --no-owner --no-acl --clean --if-exists | gzip -9`""
+$ProcessInfo.Arguments = "exec $ContainerName sh -c `"set -o pipefail; pg_dump -U '$DbUser' -d '$DbName' --no-owner --no-acl --clean --if-exists | gzip -9`""
 $ProcessInfo.RedirectStandardOutput = $true
 $ProcessInfo.RedirectStandardError = $true
 $ProcessInfo.UseShellExecute = $false
