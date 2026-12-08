@@ -42,6 +42,12 @@ if ($Code -ne 0) { Write-Log "HATA: backup_postgres.ps1 cikis kodu $Code."; exit
 $Output = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "restore_test_postgres.ps1") 2>&1
 $Code = $LASTEXITCODE
 $Output | ForEach-Object { Write-Log ("  " + $_) }
-if ($Code -eq 0) { Write-Log "BASARILI (yedek alindi ve geri yukleme dogrulandi)." }
-else { Write-Log "HATA: Yedek alindi ancak GERI YUKLEME DOGRULANAMADI (restore_test_postgres.ps1 cikis kodu $Code)." }
+if ($Code -ne 0) { Write-Log "HATA: Yedek alindi ancak GERI YUKLEME DOGRULANAMADI (restore_test_postgres.ps1 cikis kodu $Code)."; exit $Code }
+
+# Doğrulanmış yedeği şifreleyip harici konuma (OneDrive) kopyala
+$Output = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "backup_offsite.ps1") 2>&1
+$Code = $LASTEXITCODE
+$Output | ForEach-Object { Write-Log ("  " + $_) }
+if ($Code -eq 0) { Write-Log "BASARILI (yedek alindi, geri yukleme dogrulandi, sifreli harici kopya alindi)." }
+else { Write-Log "HATA: Yedek yerelde dogrulandi ancak HARICI KOPYA ALINAMADI (backup_offsite.ps1 cikis kodu $Code)." }
 exit $Code
