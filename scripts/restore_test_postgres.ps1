@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Boğaziçi Su Arıtım PostgreSQL Yedek Geri Yükleme Doğrulama (Restore Test) Scripti (FAZ 5.7).
 .DESCRIPTION
@@ -72,21 +72,20 @@ docker exec $ContainerName psql -U $DbUser -d postgres -v ON_ERROR_STOP=1 -c "CR
 
 try {
     Write-Host "[BİLGİ] Yedek izole veritabanına geri yükleniyor..."
-    $FileStream = [System.IO.File]::OpenRead($BackupFile)
+    # Not: Yedek stdin üzerinden aktarılmaz; .NET Framework (PowerShell 5.1) StandardInput
+    # akışının başına UTF-8 BOM ekleyebildiği için gzip başlığı bozuluyordu ("gunzip: invalid magic").
+    # Bunun yerine dosya docker cp ile konteynere kopyalanır ve orada açılır.
+    $ContainerTmp = "/tmp/$VerifyDb.sql.gz"
+    & docker cp $BackupFile "${ContainerName}:$ContainerTmp" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Yedek dosyası konteynere kopyalanamadı." }
+
     $ProcInfo = New-Object System.Diagnostics.ProcessStartInfo
     $ProcInfo.FileName = "docker"
-    $ProcInfo.Arguments = "exec -i $ContainerName sh -c `"gunzip -c | psql -U '$DbUser' -d '$VerifyDb' -v ON_ERROR_STOP=1 -q`""
-    $ProcInfo.RedirectStandardInput = $true
+    $ProcInfo.Arguments = "exec $ContainerName sh -c `"set -o pipefail; gunzip -c '$ContainerTmp' | psql -U '$DbUser' -d '$VerifyDb' -v ON_ERROR_STOP=1 -q > /dev/null; rc=`$?; rm -f '$ContainerTmp'; exit `$rc`""
     $ProcInfo.RedirectStandardError = $true
     $ProcInfo.UseShellExecute = $false
 
     $Proc = [System.Diagnostics.Process]::Start($ProcInfo)
-    try {
-        $FileStream.CopyTo($Proc.StandardInput.BaseStream)
-        $Proc.StandardInput.Close()
-    } finally {
-        $FileStream.Close()
-    }
     $ErrText = $Proc.StandardError.ReadToEnd()
     $Proc.WaitForExit()
 
