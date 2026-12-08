@@ -11,7 +11,7 @@ from app.config import settings, validate_runtime_settings
 from app.database import AsyncSessionLocal, check_db_health
 from app.middleware import RateLimitMiddleware, SecurityHeadersMiddleware
 from app.migrations_runner import apply_pending_migrations
-from app.routers import auth, campaigns, companies, internal, replies, stats
+from app.routers import auth, campaigns, companies, health, internal, replies, stats
 from app.security import ensure_default_users
 
 logger = logging.getLogger("bogazici")
@@ -88,6 +88,7 @@ app.include_router(campaigns.router)
 app.include_router(replies.router)
 app.include_router(stats.router)
 app.include_router(internal.router)
+app.include_router(health.router)
 
 
 @app.get("/health", tags=["Sistem"])
