@@ -82,6 +82,8 @@ Teknik limitlerin uygulanması, Natrohost'un ticari/kişiselleştirilmiş B2B e-
 3. "5 dakika arayla en fazla 10 e-posta" kuralı kayan pencere mi, sabit zaman dilimi mi ölçülür?
 4. Otomatik kuyruklanan, kişiselleştirilmiş ve tek alıcılı (CC/BCC yok) gönderimler Natrohost'un "toplu e-posta yasağı" kapsamına giriyor mu?
 
+> **Güncelleme (09.12.2026):** Natrohost destekten yazılı yanıt alındı: saatte 100 (hesap bazlı), 5 dakikada en fazla 10, aynı içerikle dakikada 20–25; tek seferde toplu gönderime izin yok. Sistem limitleri bu değerlerle uyumludur. Günlük kesin limit bildirilmediği için 40/gün kilidi korunur. Yanıtın tam metni ve karşılaştırma: [`FAZ_6_NATROHOST_LIMIT_CONFIRMATION.md`](FAZ_6_NATROHOST_LIMIT_CONFIRMATION.md).
+
 ---
 
 ## 5. n8n Credential Kurulumu (`PARTIAL / BLOCKED`)
